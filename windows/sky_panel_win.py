@@ -28,7 +28,7 @@ import weather_core as wcore  # noqa: E402
 ICONS_DIR = BASE_DIR / "assets" / "icons"
 PANEL_HTML = BASE_DIR / "windows" / "panel.html"
 WIN_W = 520
-WIN_H = 420
+WIN_H = 426
 MARGIN_PX = 12
 
 
@@ -281,6 +281,7 @@ class SkyPanelController:
         self._visible = False
         self._quitting = False
         self._hooked = False
+        self._chrome_adjusted = False
         self._js_ready = False
         self._last_hide_ts = 0.0
         self._next_refresh_ts = time.time() + max(0.0, wcore.TTL_SEC - get_cache_age_sec())
@@ -415,6 +416,22 @@ class SkyPanelController:
         except Exception:
             return False
 
+    def _adjust_client_size_winforms(self, form) -> None:
+        """Compensa a moldura invisível do WinForms (Size vs ClientSize, ~16x39px em 100% DPI)."""
+        if self._chrome_adjusted:
+            return
+        try:
+            cs = form.ClientSize
+            dw = max(0, int(form.Width) - int(cs.Width))
+            dh = max(0, int(form.Height) - int(cs.Height))
+            if (0 < dw <= 40) or (0 < dh <= 80):
+                from System.Drawing import Size  # type: ignore[import-not-found]
+
+                form.Size = Size(int(form.Width) + dw, int(form.Height) + dh)
+            self._chrome_adjusted = True
+        except Exception:
+            pass
+
     def _position_bottom_right_winforms(self, form) -> None:
         """Usa WorkingArea e Width/Height do próprio WinForms — imune a divergência de DPI."""
         try:
@@ -422,6 +439,7 @@ class SkyPanelController:
             from System.Drawing import Point  # type: ignore[import-not-found]
             from System.Windows.Forms import Screen  # type: ignore[import-not-found]
 
+            self._adjust_client_size_winforms(form)
             wa = Screen.FromControl(form).WorkingArea
             scale = 1.0
             try:
