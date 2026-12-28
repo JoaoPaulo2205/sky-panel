@@ -9,6 +9,28 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
 
 ---
 
+## Capturas de tela
+
+> Exemplos com dados fictícios (`São Paulo - SP`). No Linux, o painel herda as cores do tema CSS configurado; no Windows, segue automaticamente o tema claro/escuro do sistema.
+
+### Linux (GTK4 + Waybar)
+
+| Painel principal | Busca de cidade (pinpoint + teclado) |
+| --- | --- |
+| ![Sky Panel Linux](assets/screenshots/linux-dark.png) | ![Busca no Linux](assets/screenshots/linux-search.png) |
+
+### Windows (WebView2 — referência `520×426`)
+
+| Tema escuro | Tema claro |
+| --- | --- |
+| ![Sky Panel Windows escuro](assets/screenshots/windows-dark.png) | ![Sky Panel Windows claro](assets/screenshots/windows-light.png) |
+
+| Busca de cidade | Tela de atualização |
+| --- | --- |
+| ![Busca no Windows](assets/screenshots/windows-search.png) | ![Atualização no Windows](assets/screenshots/windows-update.png) |
+
+---
+
 ## Status de suporte
 
 | Plataforma | Status | Detalhes |
@@ -29,8 +51,8 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
   - 4 cards principais: Temperatura, Sensação térmica, Situação e Chance de chuva.
   - Chips compactos: Umidade, Vento, Índice UV máximo e Nascer/Pôr do sol.
   - Previsão das **próximas 6 horas** e **próximos 7 dias** expansível/recolhível dentro de área rolável.
-- **Linux (Waybar):** ícones WMO Nerd Font dinâmicos dia/noite, tooltip detalhado e tema CSS dinâmico (`@bt_*`).
-- **Windows:** **18 ícones SVG próprios** em `assets/icons/` (sem exigir Nerd Font), badge de temperatura na bandeja do sistema, tema claro/escuro automático do Windows (`AppsUseLightTheme`) e **busca de cidade por nome** via Open-Meteo Geocoding API direto no cabeçalho.
+- **Linux (Waybar):** ícones WMO Nerd Font dinâmicos dia/noite, tooltip detalhado, tema CSS dinâmico (`@bt_*`), busca de cidade com debounce (`500ms`), botão pinpoint (IP), navegação por teclado (`↑`/`↓`/`Tab`/`Enter`), skeleton loading e previsão de próxima atualização no rodapé.
+- **Windows:** **19 ícones SVG próprios** em `assets/icons/` (sem exigir Nerd Font), badge de temperatura na bandeja do sistema, tema claro/escuro automático do Windows (`AppsUseLightTheme`), busca de cidade com debounce (`500ms`), botão pinpoint, navegação por teclado, skeleton loading e auto-atualização com tela animada.
 
 ---
 
@@ -39,7 +61,8 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
 ```text
 sky-panel/
 ├── assets/
-│   └── icons/                # 18 ícones SVG minimalistas (usados no cliente Windows)
+│   ├── icons/                # 19 ícones SVG minimalistas (usados no cliente Windows)
+│   └── screenshots/          # Capturas de tela exibidas no README
 ├── bin/
 │   ├── weather_core.py       # Núcleo multiplataforma (Open-Meteo, WMO, cache, geocoding)
 │   ├── waybar-weather        # Adaptador JSON para Waybar (Linux)
