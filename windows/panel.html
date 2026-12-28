@@ -380,7 +380,10 @@
     position: fixed;
     inset: 0;
     z-index: 20;
-    background: var(--bg);
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 62%),
+      var(--bg);
     border: 1px solid var(--border);
     border-radius: 14px;
     padding: 28px 26px;
@@ -391,6 +394,55 @@
     text-align: center;
   }
   .update-overlay.open { display: flex; }
+  .update-bg {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .update-fg {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .bg-glyph {
+    position: absolute;
+    color: var(--fg-muted);
+    opacity: 0.13;
+    will-change: transform;
+  }
+  :root[data-theme="light"] .bg-glyph { opacity: 0.11; }
+  .bg-glyph.c-accent { color: var(--accent); }
+  .bg-glyph.c-yellow { color: var(--yellow); }
+  .bg-glyph.c-blue { color: var(--blue); }
+  .bg-glyph svg { width: 100%; height: 100%; display: block; }
+  .bg-glyph.float { animation: sky-float var(--dur, 7s) ease-in-out var(--delay, 0s) infinite; }
+  .bg-glyph.spin { animation: sky-slow-spin var(--dur, 18s) linear var(--delay, 0s) infinite; }
+  @keyframes sky-float {
+    0%, 100% { transform: translate3d(0, 0, 0) rotate(-3deg); }
+    50% { transform: translate3d(var(--dx, 8px), var(--dy, -10px), 0) rotate(3deg); }
+  }
+  @keyframes sky-slow-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .progress-fill.running {
+    position: relative;
+    overflow: hidden;
+  }
+  .progress-fill.running::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+    animation: shimmer 1.4s infinite;
+  }
   .update-title {
     font-size: 16px;
     font-weight: 700;
@@ -473,13 +525,16 @@
 </div>
 
 <div id="update-overlay" class="update-overlay" role="dialog" aria-live="polite">
-  <div id="update-title" class="update-title">Atualizando...</div>
-  <div class="progress-track">
-    <div id="progress-fill" class="progress-fill"></div>
+  <div id="update-bg" class="update-bg" aria-hidden="true"></div>
+  <div class="update-fg">
+    <div id="update-title" class="update-title">Atualizando...</div>
+    <div class="progress-track">
+      <div id="progress-fill" class="progress-fill"></div>
+    </div>
+    <div id="progress-pct" class="progress-pct">0%</div>
+    <div id="update-msg" class="update-msg">Preparando atualização...</div>
+    <button id="update-ok-btn" class="update-ok-btn" style="display:none">OK</button>
   </div>
-  <div id="progress-pct" class="progress-pct">0%</div>
-  <div id="update-msg" class="update-msg">Preparando atualização...</div>
-  <button id="update-ok-btn" class="update-ok-btn" style="display:none">OK</button>
 </div>
 
 <script>
@@ -555,6 +610,31 @@
     footer.innerHTML = `<div class="skel skel-line sm" style="width:240px;margin:0 auto"></div>`;
   }
 
+  let updateBgBuilt = false;
+
+  function ensureUpdateBg() {
+    if (updateBgBuilt) return;
+    const bg = document.getElementById("update-bg");
+    if (!bg || !Object.keys(ICONS).length) return;
+    const glyphs = [
+      { key: "clear-day",          x: 6,  y: 9,  sz: 54, cls: "c-yellow spin",  dur: "24s", delay: "-2s" },
+      { key: "cloudy",             x: 78, y: 8,  sz: 58, cls: "c-accent float", dur: "8s",  delay: "-1s", dx: "-10px", dy: "6px" },
+      { key: "partly-cloudy-day",  x: 42, y: 5,  sz: 36, cls: "c-yellow float", dur: "9s",  delay: "-4s", dx: "8px",   dy: "5px" },
+      { key: "rain",               x: 12, y: 69, sz: 50, cls: "c-blue float",   dur: "7s",  delay: "-3s", dx: "6px",   dy: "-9px" },
+      { key: "clear-night",        x: 82, y: 68, sz: 46, cls: "c-blue float",   dur: "10s", delay: "-2s", dx: "-7px",  dy: "-8px" },
+      { key: "wind",               x: 86, y: 39, sz: 40, cls: "float",          dur: "6.5s",delay: "-1.5s", dx: "-11px", dy: "4px" },
+      { key: "droplet",            x: 4,  y: 41, sz: 32, cls: "c-blue float",   dur: "6s",  delay: "-0.5s", dx: "5px",   dy: "-8px" },
+      { key: "storm",              x: 47, y: 78, sz: 44, cls: "c-accent float", dur: "8.5s",delay: "-5s", dx: "9px",   dy: "-6px" },
+      { key: "sun-uv",             x: 67, y: 79, sz: 28, cls: "c-yellow spin",  dur: "20s", delay: "-6s" },
+      { key: "fog",                x: 24, y: 20, sz: 34, cls: "float",          dur: "9.5s",delay: "-3.5s", dx: "10px",  dy: "4px" },
+    ];
+    bg.innerHTML = glyphs.map(g => {
+      const style = `left:${g.x}%;top:${g.y}%;width:${g.sz}px;height:${g.sz}px;--dur:${g.dur};--delay:${g.delay};--dx:${g.dx || "6px"};--dy:${g.dy || "-8px"}`;
+      return `<div class="bg-glyph ${g.cls}" style="${style}">${icon(g.key)}</div>`;
+    }).join("");
+    updateBgBuilt = true;
+  }
+
   function renderUpdateOverlay() {
     const ov = document.getElementById("update-overlay");
     const title = document.getElementById("update-title");
@@ -567,11 +647,13 @@
       ov.classList.remove("open");
       return;
     }
+    ensureUpdateBg();
     ov.classList.add("open");
     const p = Math.max(0, Math.min(100, Number(UPDATE_STATE.pct || 0)));
     title.textContent = UPDATE_STATE.title || "Atualizando...";
     fill.style.width = `${p}%`;
     fill.classList.toggle("err", UPDATE_STATE.status === "error");
+    fill.classList.toggle("running", !UPDATE_STATE.done && UPDATE_STATE.status === "running");
     pct.textContent = `${Math.round(p)}%`;
     msg.textContent = UPDATE_STATE.message || "";
     msg.className = "update-msg" + (UPDATE_STATE.status === "done" ? " ok" : (UPDATE_STATE.status === "error" ? " err" : ""));
