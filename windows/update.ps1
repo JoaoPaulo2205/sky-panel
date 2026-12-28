@@ -1,15 +1,17 @@
 param(
     [switch]$Rebuild,
     [switch]$Force,
-    [switch]$Pause
+    [switch]$Pause,
+    [switch]$SwapOnly
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $MetaPath = Join-Path $env:APPDATA "sky-panel\install.json"
 $PidPath = Join-Path $env:LOCALAPPDATA "sky-panel\sky-panel.pid"
+$FlagPath = Join-Path $env:LOCALAPPDATA "sky-panel\just-updated.json"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\sky-panel"
 $InstalledExe = Join-Path $InstallDir "sky-panel.exe"
 $Mode = "python"
@@ -50,6 +52,21 @@ function Finish {
     exit $Code
 }
 
+if ($SwapOnly) {
+    Start-Sleep -Milliseconds 900
+    Stop-SkyPanel
+    Start-Sleep -Milliseconds 400
+    $BuiltExe = Join-Path $RepoRoot "dist\sky-panel.exe"
+    if (Test-Path $BuiltExe) {
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Copy-Item -Force $BuiltExe $InstalledExe
+        Start-Process -FilePath $InstalledExe -WorkingDirectory $InstallDir
+        Finish 0
+    }
+    Write-Host "Erro: $BuiltExe nao encontrado." -ForegroundColor Red
+    Finish 1
+}
+
 Write-Host "Atualizando Sky Panel em: $RepoRoot"
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -59,13 +76,14 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 
 Push-Location $RepoRoot
 try {
-    $OldHead = (git rev-parse HEAD 2>$null).Trim()
+    $OldHead = (git rev-parse --short HEAD 2>$null | Out-String).Trim()
     git pull --ff-only
-    if ($LASTEXITCODE -ne 0) {
+    $PullRc = $LASTEXITCODE
+    if ($PullRc -ne 0) {
         Write-Host "Erro ao executar git pull --ff-only." -ForegroundColor Red
         Finish 1
     }
-    $NewHead = (git rev-parse HEAD 2>$null).Trim()
+    $NewHead = (git rev-parse --short HEAD 2>$null | Out-String).Trim()
 } finally {
     Pop-Location
 }
@@ -77,6 +95,9 @@ if (-not $Changed -and -not $Force -and -not $Rebuild) {
 }
 
 Write-Host "Nova versao detectada: $OldHead -> $NewHead"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $FlagPath) | Out-Null
+(@{ from = $OldHead; to = $NewHead } | ConvertTo-Json) | Set-Content -Path $FlagPath -Encoding UTF8
+
 Stop-SkyPanel
 Start-Sleep -Milliseconds 400
 

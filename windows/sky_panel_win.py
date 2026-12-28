@@ -40,6 +40,42 @@ def get_pid_path() -> Path:
     return wcore.get_cache_path().parent / "sky-panel.pid"
 
 
+def get_just_updated_path() -> Path:
+    return wcore.get_cache_path().parent / "just-updated.json"
+
+
+def get_update_log_path() -> Path:
+    return wcore.get_cache_path().parent / "update.log"
+
+
+def get_hidden_popen_kwargs(cwd: str | Path) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = si
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return kwargs
+
+
+def find_python_executables() -> tuple[str, str]:
+    cur = Path(sys.executable)
+    if cur.name.lower() == "pythonw.exe":
+        py_cli = cur.with_name("python.exe")
+        return (str(py_cli) if py_cli.is_file() else "python"), str(cur)
+    py_w = cur.with_name("pythonw.exe")
+    return str(cur), (str(py_w) if py_w.is_file() else str(cur))
+
+
 def load_install_meta() -> dict[str, Any]:
     meta_path = get_install_meta_path()
     if meta_path.is_file():
@@ -231,12 +267,15 @@ class SkyPanelAPI:
     def hide(self) -> None:
         self._ctl.hide_window()
 
+    def dismiss_update(self) -> dict[str, Any]:
+        return self._ctl.dismiss_update()
+
 
 class SkyPanelController:
     def __init__(self) -> None:
         self.icons = load_svgs()
         self.data: dict[str, Any] | None = wcore.load_cache(ignore_ttl=True)
-        self.refreshing = False
+        self.refreshing = self.data is None
         self.window = None
         self.tray = None
         self._visible = False
@@ -246,6 +285,66 @@ class SkyPanelController:
         self._last_hide_ts = 0.0
         self._next_refresh_ts = time.time() + max(0.0, wcore.TTL_SEC - get_cache_age_sec())
         self._stop_event = threading.Event()
+        self.update_state: dict[str, Any] | None = None
+        self._show_on_ready = False
+        self._consume_just_updated()
+
+    def _consume_just_updated(self) -> None:
+        flag = get_just_updated_path()
+        if not flag.is_file():
+            return
+        try:
+            info = json.loads(flag.read_text(encoding="utf-8-sig"))
+        except Exception:
+            info = {}
+        try:
+            flag.unlink()
+        except OSError:
+            pass
+        old_v = str(info.get("from", "")).strip()
+        new_v = str(info.get("to", "")).strip()
+        detail = f" ({old_v} → {new_v})" if (old_v and new_v and old_v != new_v) else ""
+        self.update_state = {
+            "active": True,
+            "done": True,
+            "status": "done",
+            "pct": 100,
+            "title": "Atualização concluída",
+            "message": f"Sky Panel atualizado com sucesso{detail}!",
+        }
+        self._show_on_ready = True
+
+    def _is_updating(self) -> bool:
+        return bool(self.update_state and self.update_state.get("active") and not self.update_state.get("done"))
+
+    def dismiss_update(self) -> dict[str, Any]:
+        self.update_state = None
+        return self.build_state()
+
+    def _set_update_state(
+        self,
+        *,
+        active: bool,
+        done: bool,
+        status: str,
+        pct: int,
+        title: str,
+        message: str,
+    ) -> None:
+        self.update_state = {
+            "active": active,
+            "done": done,
+            "status": status,
+            "pct": pct,
+            "title": title,
+            "message": message,
+        }
+        if self.tray is not None:
+            if not done:
+                self.tray.title = f"Sky Panel — {title} ({pct}%)"[:127]
+            else:
+                self.update_tray()
+        self.push_state()
 
     def build_state(self) -> dict[str, Any]:
         return {
@@ -255,6 +354,7 @@ class SkyPanelController:
             "data": self.data,
             "next_refresh": format_next_refresh(self._next_refresh_ts),
             "ttl_min": max(1, wcore.TTL_SEC // 60),
+            "update_state": self.update_state,
         }
 
     def push_state(self) -> None:
@@ -362,7 +462,7 @@ class SkyPanelController:
                 pass
 
             def on_deactivate(_sender, _args) -> None:
-                if self._visible and not self._quitting:
+                if self._visible and not self._quitting and not self._is_updating():
                     self.hide_window()
 
             def on_key_down(_sender, args) -> None:
@@ -439,83 +539,252 @@ class SkyPanelController:
         else:
             subprocess.Popen(["xdg-open", str(cfg_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def run_self_update(self) -> None:
-        script = resolve_update_script()
-        if script is None:
-            if sys.platform == "win32":
-                try:
-                    import ctypes
-
-                    ctypes.windll.user32.MessageBoxW(
-                        0,
-                        "Nao foi possivel localizar windows\\update.ps1.\nRode windows\\install.ps1 a partir do repositorio clonado.",
-                        "Atualizar Sky Panel",
-                        0x40,
-                    )
-                except Exception:
-                    pass
-            return
-
+    def _quit_app(self) -> None:
+        self._quitting = True
+        self._stop_event.set()
+        remove_pid_file()
         if self.tray is not None:
-            self.tray.title = "Sky Panel — Verificando atualização..."
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        if self.window is not None:
+            try:
+                self.window.destroy()
+            except Exception:
+                pass
 
-        log_path = wcore.get_cache_path().parent / "update.log"
-        try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_file = open(log_path, "w", encoding="utf-8", errors="replace")
-        except OSError:
-            log_file = None
-
-        stdout_target = log_file if log_file is not None else subprocess.DEVNULL
-        kwargs: dict[str, Any] = {
-            "cwd": str(script.parent.parent),
-            "stdin": subprocess.DEVNULL,
-            "stdout": stdout_target,
-            "stderr": subprocess.STDOUT,
-        }
-        if sys.platform == "win32":
-            si = subprocess.STARTUPINFO()
-            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            si.wShowWindow = 0  # SW_HIDE
-            kwargs["startupinfo"] = si
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            cmd = [
-                "powershell.exe",
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script),
-            ]
-        else:
-            cmd = ["pwsh", "-NoProfile", "-File", str(script)]
-
-        try:
-            proc = subprocess.Popen(cmd, **kwargs)
-        except Exception:
-            if log_file is not None:
-                log_file.close()
-            self.update_tray()
+    def run_self_update(self) -> None:
+        if self._is_updating():
+            self.show_window()
             return
 
-        def watch_update() -> None:
+        self._set_update_state(
+            active=True,
+            done=False,
+            status="running",
+            pct=12,
+            title="Atualizando Sky Panel",
+            message="Verificando atualizações...",
+        )
+        self.show_window()
+
+        def worker() -> None:
+            log_path = get_update_log_path()
+            log_lines: list[str] = []
+
+            def log(msg: str) -> None:
+                log_lines.append(msg)
+                try:
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+                except OSError:
+                    pass
+
+            def run_step(cmd: list[str], cwd: Path, timeout: float = 180.0) -> tuple[int, str]:
+                log(f"$ {' '.join(cmd)}")
+                p = subprocess.run(cmd, timeout=timeout, **get_hidden_popen_kwargs(cwd))
+                out = (p.stdout or "").strip()
+                if out:
+                    log(out)
+                log(f"[rc={p.returncode}]")
+                return p.returncode, out
+
             try:
-                rc = proc.wait()
-            finally:
-                if log_file is not None:
+                meta = load_install_meta()
+                raw_repo = meta.get("repo_dir")
+                repo_dir = Path(raw_repo) if (isinstance(raw_repo, str) and raw_repo and Path(raw_repo).is_dir()) else BASE_DIR
+                mode = str(meta.get("mode") or ("exe" if getattr(sys, "frozen", False) else "python"))
+
+                if not (repo_dir / ".git").exists():
+                    self._set_update_state(
+                        active=True,
+                        done=True,
+                        status="error",
+                        pct=100,
+                        title="Erro ao atualizar",
+                        message="Repositório git não encontrado. Rode windows\\install.ps1 a partir do clone.",
+                    )
+                    return
+
+                rc_old, old_head = run_step(["git", "rev-parse", "--short", "HEAD"], repo_dir, timeout=15.0)
+                if rc_old != 0:
+                    old_head = ""
+
+                self._set_update_state(
+                    active=True,
+                    done=False,
+                    status="running",
+                    pct=35,
+                    title="Atualizando Sky Panel",
+                    message="Baixando atualizações do GitHub...",
+                )
+                rc_pull, pull_out = run_step(["git", "pull", "--ff-only"], repo_dir, timeout=60.0)
+                if rc_pull != 0:
+                    short_err = (pull_out.splitlines()[-1] if pull_out else "verifique sua conexão")[:120]
+                    self._set_update_state(
+                        active=True,
+                        done=True,
+                        status="error",
+                        pct=100,
+                        title="Erro ao atualizar",
+                        message=f"Falha no git pull: {short_err}",
+                    )
+                    return
+
+                _rc_new, new_head = run_step(["git", "rev-parse", "--short", "HEAD"], repo_dir, timeout=15.0)
+                if old_head and new_head and old_head == new_head:
+                    self._set_update_state(
+                        active=True,
+                        done=True,
+                        status="done",
+                        pct=100,
+                        title="Tudo atualizado",
+                        message=f"Você já está na última versão ({new_head}).",
+                    )
+                    return
+
+                flag_path = get_just_updated_path()
+                flag_path.parent.mkdir(parents=True, exist_ok=True)
+                flag_path.write_text(
+                    json.dumps({"from": old_head, "to": new_head}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+
+                if mode == "exe":
+                    self._set_update_state(
+                        active=True,
+                        done=False,
+                        status="running",
+                        pct=60,
+                        title="Atualizando Sky Panel",
+                        message="Recompilando executável (pode levar ~1 min)...",
+                    )
+                    rc_build, _ = run_step(
+                        [
+                            "powershell.exe",
+                            "-NoProfile",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(repo_dir / "windows" / "build.ps1"),
+                        ],
+                        repo_dir,
+                        timeout=300.0,
+                    )
+                    if rc_build != 0:
+                        try:
+                            flag_path.unlink()
+                        except OSError:
+                            pass
+                        self._set_update_state(
+                            active=True,
+                            done=True,
+                            status="error",
+                            pct=100,
+                            title="Erro ao atualizar",
+                            message="Falha ao recompilar sky-panel.exe. Veja detalhes em update.log.",
+                        )
+                        return
+
+                    self._set_update_state(
+                        active=True,
+                        done=False,
+                        status="running",
+                        pct=92,
+                        title="Atualizando Sky Panel",
+                        message="Instalando nova versão e reiniciando...",
+                    )
+                    time.sleep(0.25)
+                    swap_kwargs: dict[str, Any] = {"cwd": str(repo_dir), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+                    if sys.platform == "win32":
+                        si = subprocess.STARTUPINFO()
+                        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                        si.wShowWindow = 0
+                        swap_kwargs["startupinfo"] = si
+                        swap_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                    subprocess.Popen(
+                        [
+                            "powershell.exe",
+                            "-NoProfile",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(repo_dir / "windows" / "update.ps1"),
+                            "-SwapOnly",
+                        ],
+                        **swap_kwargs,
+                    )
+                    self._quit_app()
+                    return
+
+                py_cli, py_w = find_python_executables()
+                self._set_update_state(
+                    active=True,
+                    done=False,
+                    status="running",
+                    pct=68,
+                    title="Atualizando Sky Panel",
+                    message="Atualizando dependências Python...",
+                )
+                rc_pip, _ = run_step(
+                    [py_cli, "-m", "pip", "install", "-r", str(repo_dir / "windows" / "requirements.txt")],
+                    repo_dir,
+                    timeout=180.0,
+                )
+                if rc_pip != 0:
                     try:
-                        log_file.close()
+                        flag_path.unlink()
                     except OSError:
                         pass
-            if self.tray is not None and not self._quitting:
-                if rc == 0:
-                    self.update_tray()
-                else:
-                    self.tray.title = "Sky Panel — Falha ao atualizar (veja update.log)"
+                    self._set_update_state(
+                        active=True,
+                        done=True,
+                        status="error",
+                        pct=100,
+                        title="Erro ao atualizar",
+                        message="Falha ao instalar dependências. Veja detalhes em update.log.",
+                    )
+                    return
 
-        threading.Thread(target=watch_update, daemon=True).start()
+                self._set_update_state(
+                    active=True,
+                    done=False,
+                    status="running",
+                    pct=92,
+                    title="Atualizando Sky Panel",
+                    message="Reiniciando Sky Panel...",
+                )
+                time.sleep(0.35)
+                launch_kwargs: dict[str, Any] = {
+                    "cwd": str(repo_dir),
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                }
+                if sys.platform == "win32":
+                    launch_kwargs["creationflags"] = (
+                        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    )
+                subprocess.Popen([py_w, str(repo_dir / "windows" / "sky_panel_win.py")], **launch_kwargs)
+                self._quit_app()
+            except Exception as exc:
+                log(f"EXC: {exc!r}")
+                self._set_update_state(
+                    active=True,
+                    done=True,
+                    status="error",
+                    pct=100,
+                    title="Erro ao atualizar",
+                    message=f"Erro inesperado: {exc}",
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _auto_loop(self) -> None:
         if get_cache_age_sec() >= wcore.TTL_SEC:
@@ -563,6 +832,9 @@ class SkyPanelController:
         def on_loaded() -> None:
             self._js_ready = True
             self.push_state()
+            if self._show_on_ready:
+                self._show_on_ready = False
+                self.show_window()
 
         self.window.events.closing += on_closing
         self.window.events.shown += on_shown
@@ -581,16 +853,7 @@ class SkyPanelController:
             self.run_self_update()
 
         def on_tray_quit(_icon, _item=None) -> None:
-            self._quitting = True
-            self._stop_event.set()
-            remove_pid_file()
-            if self.tray is not None:
-                self.tray.stop()
-            if self.window is not None:
-                try:
-                    self.window.destroy()
-                except Exception:
-                    pass
+            self._quit_app()
 
         d = self.data
         init_img = make_tray_image(
