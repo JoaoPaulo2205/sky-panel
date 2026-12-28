@@ -385,9 +385,7 @@
     inset: 0;
     z-index: 20;
     overflow: hidden;
-    background:
-      radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 62%),
-      var(--bg);
+    background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 14px;
     padding: 28px 26px;
@@ -405,6 +403,23 @@
     pointer-events: none;
     z-index: 0;
   }
+  .update-bg::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 48%;
+    width: 340px;
+    height: 340px;
+    margin-left: -170px;
+    margin-top: -170px;
+    border-radius: 999px;
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 68%);
+    animation-name: sky-aura;
+    animation-duration: 3.4s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    will-change: transform, opacity;
+  }
   .update-fg {
     position: relative;
     z-index: 1;
@@ -412,40 +427,129 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
+  }
+  .update-badge {
+    position: relative;
+    width: 46px;
+    height: 46px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    margin-bottom: 2px;
+  }
+  .update-badge svg { width: 22px; height: 22px; display: block; }
+  .update-badge.running svg {
+    animation-name: sky-badge-spin;
+    animation-duration: 1.05s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+  .update-badge.running::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 999px;
+    border: 2px solid var(--accent);
+    animation-name: sky-pulse-ring;
+    animation-duration: 1.8s;
+    animation-timing-function: ease-out;
+    animation-iteration-count: infinite;
+    pointer-events: none;
+  }
+  .update-badge.done {
+    animation-name: sky-badge-pop;
+    animation-duration: 0.35s;
+    animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1.2);
+    animation-fill-mode: both;
+  }
+  .update-badge.err {
+    color: var(--red);
+    background: color-mix(in srgb, var(--red) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+    animation-name: sky-badge-pop;
+    animation-duration: 0.35s;
+    animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1.2);
+    animation-fill-mode: both;
   }
   .bg-glyph {
     position: absolute;
     color: var(--fg-muted);
-    opacity: 0.22;
-    will-change: transform;
+    opacity: 0.24;
+    will-change: transform, opacity;
   }
-  :root[data-theme="light"] .bg-glyph { opacity: 0.18; }
+  :root[data-theme="light"] .bg-glyph { opacity: 0.20; }
   .bg-glyph.c-accent { color: var(--accent); }
   .bg-glyph.c-yellow { color: var(--yellow); }
   .bg-glyph.c-blue { color: var(--blue); }
   .bg-glyph svg { width: 100%; height: 100%; display: block; }
-  .bg-glyph.float { animation: sky-float var(--dur, 7s) ease-in-out var(--delay, 0s) infinite; }
-  .bg-glyph.spin { animation: sky-slow-spin var(--dur, 18s) linear var(--delay, 0s) infinite; }
-  @keyframes sky-float {
-    0%, 100% { transform: translate3d(0, 0, 0) rotate(-3deg); }
-    50% { transform: translate3d(var(--dx, 8px), var(--dy, -10px), 0) rotate(3deg); }
+  .bg-glyph.float {
+    animation-name: sky-float;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
   }
-  @keyframes sky-slow-spin {
+  .bg-glyph.spin {
+    animation-name: sky-slow-spin;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+  @keyframes sky-aura {
+    0%, 100% { transform: scale(0.88); opacity: 0.65; }
+    50% { transform: scale(1.16); opacity: 1; }
+  }
+  @keyframes sky-badge-spin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
+  }
+  @keyframes sky-pulse-ring {
+    0% { transform: scale(1); opacity: 0.65; }
+    100% { transform: scale(1.52); opacity: 0; }
+  }
+  @keyframes sky-badge-pop {
+    from { transform: scale(0.65); opacity: 0; }
+    to { transform: scale(1); opacity: 1; }
+  }
+  @keyframes sky-float {
+    0%, 100% { transform: translate3d(0, 0, 0) rotate(-8deg) scale(0.95); opacity: 0.18; }
+    50% { transform: translate3d(var(--dx, 18px), var(--dy, -22px), 0) rotate(8deg) scale(1.07); opacity: 0.32; }
+  }
+  @keyframes sky-slow-spin {
+    0% { transform: rotate(0deg) scale(0.95); opacity: 0.2; }
+    50% { transform: rotate(180deg) scale(1.08); opacity: 0.32; }
+    100% { transform: rotate(360deg) scale(0.95); opacity: 0.2; }
+  }
+  @keyframes sky-bar-flow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
   }
   .progress-fill.running {
     position: relative;
     overflow: hidden;
+    background: linear-gradient(
+      90deg,
+      var(--accent) 0%,
+      color-mix(in srgb, var(--accent) 55%, #ffffff) 50%,
+      var(--accent) 100%
+    );
+    background-size: 200% 100%;
+    animation-name: sky-bar-flow;
+    animation-duration: 1.4s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
   }
   .progress-fill.running::after {
     content: "";
     position: absolute;
     inset: 0;
     transform: translateX(-100%);
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-    animation: shimmer 1.4s infinite;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+    animation-name: shimmer;
+    animation-duration: 1.05s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
   }
   .update-title {
     font-size: 16px;
@@ -531,6 +635,7 @@
 <div id="update-overlay" class="update-overlay" role="dialog" aria-live="polite">
   <div id="update-bg" class="update-bg" aria-hidden="true"></div>
   <div class="update-fg">
+    <div id="update-badge" class="update-badge running"></div>
     <div id="update-title" class="update-title">Atualizando...</div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
@@ -621,26 +726,29 @@
     const bg = document.getElementById("update-bg");
     if (!bg || !Object.keys(ICONS).length) return;
     const glyphs = [
-      { key: "clear-day",          x: 6,  y: 9,  sz: 54, cls: "c-yellow spin",  dur: "24s", delay: "-2s" },
-      { key: "cloudy",             x: 78, y: 8,  sz: 58, cls: "c-accent float", dur: "8s",  delay: "-1s", dx: "-10px", dy: "6px" },
-      { key: "partly-cloudy-day",  x: 42, y: 5,  sz: 36, cls: "c-yellow float", dur: "9s",  delay: "-4s", dx: "8px",   dy: "5px" },
-      { key: "rain",               x: 12, y: 69, sz: 50, cls: "c-blue float",   dur: "7s",  delay: "-3s", dx: "6px",   dy: "-9px" },
-      { key: "clear-night",        x: 82, y: 68, sz: 46, cls: "c-blue float",   dur: "10s", delay: "-2s", dx: "-7px",  dy: "-8px" },
-      { key: "wind",               x: 86, y: 39, sz: 40, cls: "float",          dur: "6.5s",delay: "-1.5s", dx: "-11px", dy: "4px" },
-      { key: "droplet",            x: 4,  y: 41, sz: 32, cls: "c-blue float",   dur: "6s",  delay: "-0.5s", dx: "5px",   dy: "-8px" },
-      { key: "storm",              x: 47, y: 78, sz: 44, cls: "c-accent float", dur: "8.5s",delay: "-5s", dx: "9px",   dy: "-6px" },
-      { key: "sun-uv",             x: 67, y: 79, sz: 28, cls: "c-yellow spin",  dur: "20s", delay: "-6s" },
-      { key: "fog",                x: 24, y: 20, sz: 34, cls: "float",          dur: "9.5s",delay: "-3.5s", dx: "10px",  dy: "4px" },
+      { key: "clear-day",          x: 6,  y: 9,  sz: 54, cls: "c-yellow spin",  dur: "7s",   delay: "-1s" },
+      { key: "cloudy",             x: 78, y: 9,  sz: 58, cls: "c-accent float", dur: "4.6s", delay: "-1.2s", dx: "-26px", dy: "18px" },
+      { key: "partly-cloudy-day",  x: 40, y: 5,  sz: 38, cls: "c-yellow float", dur: "4.2s", delay: "-2.1s", dx: "22px",  dy: "14px" },
+      { key: "rain",               x: 11, y: 69, sz: 50, cls: "c-blue float",   dur: "3.9s", delay: "-0.8s", dx: "20px",  dy: "-24px" },
+      { key: "clear-night",        x: 82, y: 68, sz: 46, cls: "c-blue float",   dur: "5.0s", delay: "-1.6s", dx: "-22px", dy: "-20px" },
+      { key: "wind",               x: 87, y: 39, sz: 40, cls: "float",          dur: "3.6s", delay: "-1.5s", dx: "-16px", dy: "14px" },
+      { key: "droplet",            x: 4,  y: 41, sz: 34, cls: "c-blue float",   dur: "3.4s", delay: "-0.4s", dx: "12px",  dy: "-22px" },
+      { key: "storm",              x: 46, y: 78, sz: 44, cls: "c-accent float", dur: "4.4s", delay: "-2.7s", dx: "24px",  dy: "-16px" },
+      { key: "sun-uv",             x: 67, y: 79, sz: 30, cls: "c-yellow spin",  dur: "6s",   delay: "-2.4s" },
+      { key: "fog",                x: 24, y: 20, sz: 36, cls: "float",          dur: "4.8s", delay: "-1.9s", dx: "26px",  dy: "12px" },
     ];
     bg.innerHTML = glyphs.map(g => {
-      const style = `left:${g.x}%;top:${g.y}%;width:${g.sz}px;height:${g.sz}px;--dur:${g.dur};--delay:${g.delay};--dx:${g.dx || "6px"};--dy:${g.dy || "-8px"}`;
+      const style = `left:${g.x}%;top:${g.y}%;width:${g.sz}px;height:${g.sz}px;animation-duration:${g.dur};animation-delay:${g.delay};--dx:${g.dx || "20px"};--dy:${g.dy || "-20px"}`;
       return `<div class="bg-glyph ${g.cls}" style="${style}">${icon(g.key)}</div>`;
     }).join("");
     updateBgBuilt = true;
   }
 
+  let lastUpdateBadgeMode = "";
+
   function renderUpdateOverlay() {
     const ov = document.getElementById("update-overlay");
+    const badge = document.getElementById("update-badge");
     const title = document.getElementById("update-title");
     const fill = document.getElementById("progress-fill");
     const pct = document.getElementById("progress-pct");
@@ -649,11 +757,24 @@
 
     if (!UPDATE_STATE || !UPDATE_STATE.active) {
       ov.classList.remove("open");
+      lastUpdateBadgeMode = "";
       return;
     }
     ensureUpdateBg();
     ov.classList.add("open");
     const p = Math.max(0, Math.min(100, Number(UPDATE_STATE.pct || 0)));
+    const badgeMode = UPDATE_STATE.status === "error" ? "err" : (UPDATE_STATE.done ? "done" : "running");
+    if (badge && badgeMode !== lastUpdateBadgeMode) {
+      badge.className = `update-badge ${badgeMode}`;
+      if (badgeMode === "running") {
+        badge.innerHTML = icon("refresh");
+      } else if (badgeMode === "done") {
+        badge.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`;
+      } else {
+        badge.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 16.5h.01"/><circle cx="12" cy="12" r="9"/></svg>`;
+      }
+      lastUpdateBadgeMode = badgeMode;
+    }
     title.textContent = UPDATE_STATE.title || "Atualizando...";
     fill.style.width = `${p}%`;
     fill.classList.toggle("err", UPDATE_STATE.status === "error");
