@@ -439,28 +439,67 @@ class SkyPanelController:
                 except Exception:
                     pass
             return
+
+        if self.tray is not None:
+            self.tray.title = "Sky Panel — Verificando atualização..."
+
+        log_path = wcore.get_cache_path().parent / "update.log"
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+        except OSError:
+            log_file = None
+
+        stdout_target = log_file if log_file is not None else subprocess.DEVNULL
+        kwargs: dict[str, Any] = {
+            "cwd": str(script.parent.parent),
+            "stdin": subprocess.DEVNULL,
+            "stdout": stdout_target,
+            "stderr": subprocess.STDOUT,
+        }
         if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-            subprocess.Popen(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(script),
-                    "-Pause",
-                ],
-                cwd=str(script.parent.parent),
-                creationflags=flags,
-            )
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+            kwargs["startupinfo"] = si
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            cmd = [
+                "powershell.exe",
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script),
+            ]
         else:
-            subprocess.Popen(
-                ["pwsh", "-NoProfile", "-File", str(script)],
-                cwd=str(script.parent.parent),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            cmd = ["pwsh", "-NoProfile", "-File", str(script)]
+
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+        except Exception:
+            if log_file is not None:
+                log_file.close()
+            self.update_tray()
+            return
+
+        def watch_update() -> None:
+            try:
+                rc = proc.wait()
+            finally:
+                if log_file is not None:
+                    try:
+                        log_file.close()
+                    except OSError:
+                        pass
+            if self.tray is not None and not self._quitting:
+                if rc == 0:
+                    self.update_tray()
+                else:
+                    self.tray.title = "Sky Panel — Falha ao atualizar (veja update.log)"
+
+        threading.Thread(target=watch_update, daemon=True).start()
 
     def _auto_loop(self) -> None:
         if get_cache_age_sec() >= wcore.TTL_SEC:
