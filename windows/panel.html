@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sky Panel</title>
+<style>
+  :root {
+    --bg: #1e1e2e;
+    --bg-dark: #181825;
+    --surface: #313244;
+    --fg: #cdd6f4;
+    --fg-muted: #a6adc8;
+    --accent: #89b4fa;
+    --border: rgba(205, 214, 244, 0.14);
+    --yellow: #f9e2af;
+    --blue: #89b4fa;
+    --red: #f38ba8;
+    --shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  }
+  :root[data-theme="light"] {
+    --bg: #f6f7fb;
+    --bg-dark: #ffffff;
+    --surface: #e8ecf5;
+    --fg: #1d2330;
+    --fg-muted: #5a6478;
+    --accent: #2563eb;
+    --border: rgba(29, 35, 48, 0.12);
+    --yellow: #d97706;
+    --blue: #2563eb;
+    --red: #dc2626;
+    --shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 15px 16px 12px;
+    gap: 11px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--bg);
+  }
+  .hdr {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hdr-icon {
+    width: 28px;
+    height: 28px;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .hdr-icon.clear-day, .warm { color: var(--yellow); }
+  .hdr-icon.clear-night, .hdr-icon.rain, .rain { color: var(--blue); }
+  .hdr-icon.storm, .storm { color: var(--red); }
+  .tbox { flex: 1; min-width: 0; }
+  .title-row { display: flex; align-items: center; gap: 6px; }
+  .title {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .city-btn {
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 0;
+    text-align: left;
+  }
+  .city-btn:hover { color: var(--accent); }
+  .range {
+    font-size: 11px;
+    color: var(--fg-muted);
+    margin-top: 2px;
+  }
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .icon-btn.spinning svg { animation: spin 0.9s linear infinite; color: var(--accent); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .search-wrap {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--bg-dark);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px;
+  }
+  .search-wrap.open { display: flex; }
+  .search-row { display: flex; gap: 6px; }
+  .search-row input {
+    flex: 1;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 9px;
+    color: var(--fg);
+    font-size: 12px;
+    outline: none;
+  }
+  .search-row input:focus { border-color: var(--accent); }
+  .btn-sm {
+    background: var(--accent);
+    color: #0b1220;
+    border: none;
+    border-radius: 8px;
+    padding: 0 11px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-ghost {
+    background: var(--surface);
+    color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  .results { display: flex; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto; }
+  .res-item {
+    background: transparent;
+    border: none;
+    color: var(--fg);
+    font-size: 11.5px;
+    text-align: left;
+    padding: 5px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  .res-item:hover { background: var(--surface); color: var(--accent); }
+
+  .scroll {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    padding-right: 2px;
+  }
+  .scroll::-webkit-scrollbar { width: 5px; }
+  .scroll::-webkit-scrollbar-thumb {
+    background: rgba(166, 173, 200, 0.35);
+    border-radius: 999px;
+  }
+  .grid4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .stat {
+    background: var(--bg-dark);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 8px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .stat-top {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .stat-ic { width: 19px; height: 19px; color: var(--accent); flex-shrink: 0; }
+  .stat-val { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-lbl { font-size: 10.5px; color: var(--fg-muted); }
+
+  .chips {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 7px;
+  }
+  .chip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 6px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .chip svg { width: 13px; height: 13px; color: var(--accent); flex-shrink: 0; }
+
+  .sec-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sec-lbl {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .toggle-btn {
+    background: transparent;
+    border: none;
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .toggle-btn:hover { text-decoration: underline; }
+
+  .hours {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+  }
+  .hour {
+    background: var(--bg-dark);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .hour-t { font-size: 10px; color: var(--fg-muted); }
+  .hour-ic { width: 17px; height: 17px; color: var(--accent); }
+  .hour-temp { font-size: 12px; font-weight: 700; }
+  .hour-rain { font-size: 9px; font-weight: 600; color: var(--blue); }
+
+  .days-hdr, .day-row {
+    display: grid;
+    grid-template-columns: 88px 1fr 78px 80px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .days-hdr {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    margin-bottom: 4px;
+  }
+  .days-list { display: flex; flex-direction: column; gap: 5px; }
+  .day-row {
+    background: var(--bg-dark);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-size: 11.5px;
+  }
+  .day-name { font-weight: 700; margin-right: 5px; }
+  .day-date { color: var(--fg-muted); font-size: 10.5px; }
+  .day-sit { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .day-sit svg { width: 16px; height: 16px; color: var(--accent); flex-shrink: 0; }
+  .day-sit span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .day-rain { text-align: center; color: var(--blue); font-weight: 600; }
+  .day-temps { display: flex; justify-content: flex-end; gap: 10px; font-weight: 700; }
+  .min { color: var(--blue); }
+  .max { color: var(--red); }
+
+  .empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 12.5px;
+    padding: 18px;
+  }
+  .footer {
+    font-size: 10px;
+    color: var(--fg-muted);
+    text-align: center;
+    border-top: 1px solid var(--border);
+    padding-top: 7px;
+  }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="hdr">
+    <div id="hdr-icon" class="hdr-icon"></div>
+    <div class="tbox">
+      <div class="title-row">
+        <button id="city-btn" class="title city-btn" title="Clique para trocar a cidade">Carregando...</button>
+      </div>
+      <div id="range" class="range">&nbsp;</div>
+    </div>
+    <button id="refresh-btn" class="icon-btn" title="Atualizar dados"></button>
+  </div>
+
+  <div id="search-wrap" class="search-wrap">
+    <div class="search-row">
+      <input id="city-input" type="text" placeholder="Buscar cidade (ex.: Curitiba)..." />
+      <button id="city-search-btn" class="btn-sm">Buscar</button>
+      <button id="city-cancel-btn" class="btn-sm btn-ghost">✕</button>
+    </div>
+    <div id="city-results" class="results"></div>
+  </div>
+
+  <div id="scroll" class="scroll"></div>
+  <div id="footer" class="footer">Open-Meteo</div>
+</div>
+
+<script>
+  let ICONS = {};
+  let DATA = null;
+  let REFRESHING = false;
+  let SHOW_7 = false;
+
+  function esc(str) {
+    return String(str ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  function icon(key, cls = "") {
+    const svg = ICONS[key] || ICONS["cloudy"] || "";
+    return cls ? `<span class="${cls}" style="display:inline-flex">${svg}</span>` : svg;
+  }
+
+  function applyTheme(theme) {
+    if (theme === "light" || theme === "dark") {
+      document.documentElement.setAttribute("data-theme", theme);
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      document.documentElement.setAttribute("data-theme", "light");
+    } else {
+      document.documentElement.setAttribute("data-theme", "dark");
+    }
+  }
+
+  function render() {
+    const hdrIcon = document.getElementById("hdr-icon");
+    const cityBtn = document.getElementById("city-btn");
+    const range = document.getElementById("range");
+    const rbtn = document.getElementById("refresh-btn");
+    const scroll = document.getElementById("scroll");
+    const footer = document.getElementById("footer");
+
+    rbtn.innerHTML = icon("refresh");
+    rbtn.classList.toggle("spinning", REFRESHING);
+    rbtn.disabled = REFRESHING;
+
+    if (!DATA) {
+      hdrIcon.className = "hdr-icon";
+      hdrIcon.innerHTML = icon("cloudy");
+      cityBtn.textContent = REFRESHING ? "Carregando..." : "Sem dados de clima";
+      range.textContent = "Clique na cidade para escolher ou atualize.";
+      scroll.innerHTML = `<div class="empty">${REFRESHING ? "Buscando previsão do tempo..." : "Verifique sua conexão e tente novamente."}</div>`;
+      footer.textContent = "Fonte: Open-Meteo";
+      return;
+    }
+
+    const condCls = DATA.css_class || "cloudy";
+    hdrIcon.className = `hdr-icon ${condCls}`;
+    hdrIcon.innerHTML = icon(DATA.icon_key || "cloudy");
+    cityBtn.textContent = `${DATA.city || "Local"}  •  ${DATA.status || "—"}`;
+    range.textContent = `Mín ${DATA.temp_min}°C  •  Máx ${DATA.temp_max}°C  •  Altitude ${DATA.elevation_m || 0} m`;
+
+    const tempCls = Number(DATA.temp) >= 28 ? "warm" : "";
+    const feelsHot = Number(DATA.feels_like) >= 28;
+    const condStatCls = condCls === "clear-day" ? "warm" : (condCls === "storm" ? "storm" : ((condCls === "rain" || condCls === "clear-night") ? "rain" : ""));
+
+    let html = `
+      <div class="grid4">
+        <div class="stat">
+          <div class="stat-top"><span class="stat-ic ${tempCls}">${icon("thermo")}</span><span class="stat-val">${esc(DATA.temp)}°C</span></div>
+          <div class="stat-lbl">Temperatura</div>
+        </div>
+        <div class="stat">
+          <div class="stat-top"><span class="stat-ic ${feelsHot ? "warm" : ""}">${icon(feelsHot ? "flame" : "thermo")}</span><span class="stat-val">${esc(DATA.feels_like)}°C</span></div>
+          <div class="stat-lbl">Sensação</div>
+        </div>
+        <div class="stat">
+          <div class="stat-top"><span class="stat-ic ${condStatCls}">${icon(DATA.icon_key)}</span><span class="stat-val">${esc(DATA.status_short || DATA.status)}</span></div>
+          <div class="stat-lbl">Situação</div>
+        </div>
+        <div class="stat">
+          <div class="stat-top"><span class="stat-ic rain">${icon("droplet")}</span><span class="stat-val">${esc(DATA.rain_prob)}%</span></div>
+          <div class="stat-lbl">Chuva</div>
+        </div>
+      </div>
+      <div class="chips">
+        <div class="chip" title="Umidade relativa">${icon("droplet")}<span>${esc(DATA.humidity)}%</span></div>
+        <div class="chip" title="Velocidade do vento">${icon("wind")}<span>${esc(DATA.wind_kmh)} km/h</span></div>
+        <div class="chip" title="Índice UV máximo">${icon("sun-uv")}<span>UV ${esc(DATA.uv_max)}</span></div>
+        <div class="chip" title="Nascer e pôr do sol">${icon("sunrise")}<span>${esc(DATA.sunrise)} • ${esc(DATA.sunset)}</span></div>
+      </div>
+    `;
+
+    const hourly = DATA.hourly || [];
+    const daily = DATA.daily || [];
+    if (hourly.length || daily.length) {
+      html += `<div class="sec-row">
+        <span class="sec-lbl">${hourly.length ? "PRÓXIMAS HORAS" : "PREVISÃO"}</span>
+        ${daily.length ? `<button id="toggle-7" class="toggle-btn">${SHOW_7 ? "▾ Ocultar 7 dias" : "▸ Próximos 7 dias"}</button>` : ""}
+      </div>`;
+    }
+
+    if (hourly.length) {
+      html += `<div class="hours">` + hourly.slice(0, 6).map(h => `
+        <div class="hour">
+          <div class="hour-t">${esc(h.time)}</div>
+          <div class="hour-ic">${icon(h.icon_key)}</div>
+          <div class="hour-temp">${esc(h.temp)}°</div>
+          ${Number(h.rain_prob) >= 15 ? `<div class="hour-rain">${esc(h.rain_prob)}%</div>` : ""}
+        </div>
+      `).join("") + `</div>`;
+    }
+
+    if (daily.length && SHOW_7) {
+      html += `
+        <div id="days-block">
+          <div class="days-hdr">
+            <span>PRÓXIMOS 7 DIAS</span>
+            <span>SITUAÇÃO</span>
+            <span style="text-align:center">CHUVA</span>
+            <span style="text-align:right">MÍN / MÁX</span>
+          </div>
+          <div class="days-list">
+            ${daily.slice(0, 7).map(d => `
+              <div class="day-row">
+                <div><span class="day-name">${esc(d.weekday)}</span><span class="day-date">${esc(d.date)}</span></div>
+                <div class="day-sit" title="${esc(d.status)}">${icon(d.icon_key)}<span>${esc(d.status_short || d.status)}</span></div>
+                <div class="day-rain">${esc(d.rain_prob)}%</div>
+                <div class="day-temps"><span class="min">↓${esc(d.temp_min)}°</span><span class="max">↑${esc(d.temp_max)}°</span></div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    scroll.innerHTML = html;
+    footer.textContent = `Fonte: ${DATA.source || "Open-Meteo"}  •  Atualizado às ${DATA.updated_at || "—"}`;
+
+    const tbtn = document.getElementById("toggle-7");
+    if (tbtn) {
+      tbtn.onclick = () => {
+        SHOW_7 = !SHOW_7;
+        render();
+        if (SHOW_7) {
+          const el = document.getElementById("days-block");
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+    }
+  }
+
+  window.skySetState = function(state) {
+    if (state.icons) ICONS = state.icons;
+    if (state.theme) applyTheme(state.theme);
+    REFRESHING = Boolean(state.refreshing);
+    if ("data" in state) DATA = state.data;
+    render();
+  };
+
+  async function doRefresh() {
+    if (!window.pywebview) return;
+    REFRESHING = true;
+    render();
+    const res = await window.pywebview.api.refresh();
+    window.skySetState(res);
+  }
+
+  async function doSearchCity() {
+    const inp = document.getElementById("city-input");
+    const box = document.getElementById("city-results");
+    const q = inp.value.trim();
+    if (q.length < 2 || !window.pywebview) return;
+    box.innerHTML = `<div class="range">Buscando...</div>`;
+    const items = await window.pywebview.api.search_city(q);
+    if (!items.length) {
+      box.innerHTML = `<div class="range">Nenhuma cidade encontrada.</div>`;
+      return;
+    }
+    box.innerHTML = items.map((c, idx) =>
+      `<button class="res-item" data-idx="${idx}">${esc(c.city)} <span style="color:var(--fg-muted)">(${c.lat.toFixed(2)}, ${c.lon.toFixed(2)})</span></button>`
+    ).join("");
+    box.querySelectorAll(".res-item").forEach(btn => {
+      btn.onclick = async () => {
+        const picked = items[Number(btn.dataset.idx)];
+        document.getElementById("search-wrap").classList.remove("open");
+        REFRESHING = true;
+        render();
+        const res = await window.pywebview.api.set_city(picked.lat, picked.lon, picked.city);
+        window.skySetState(res);
+      };
+    });
+  }
+
+  document.getElementById("refresh-btn").onclick = doRefresh;
+  document.getElementById("city-btn").onclick = () => {
+    const w = document.getElementById("search-wrap");
+    w.classList.toggle("open");
+    if (w.classList.contains("open")) document.getElementById("city-input").focus();
+  };
+  document.getElementById("city-cancel-btn").onclick = () => document.getElementById("search-wrap").classList.remove("open");
+  document.getElementById("city-search-btn").onclick = doSearchCity;
+  document.getElementById("city-input").addEventListener("keydown", e => {
+    if (e.key === "Enter") doSearchCity();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && window.pywebview) window.pywebview.api.hide();
+  });
+
+  window.addEventListener("pywebviewready", async () => {
+    const state = await window.pywebview.api.get_state();
+    window.skySetState(state);
+  });
+
+  applyTheme("auto");
+  render();
+</script>
+</body>
+</html>

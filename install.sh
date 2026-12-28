@@ -7,6 +7,7 @@ CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/sky-panel"
 
 mkdir -p "$BIN_DIR" "$CFG_DIR"
 
+install -m 644 "$REPO_DIR/bin/weather_core.py" "$BIN_DIR/weather_core.py"
 install -m 755 "$REPO_DIR/bin/waybar-weather" "$BIN_DIR/waybar-weather"
 install -m 755 "$REPO_DIR/bin/sky-panel" "$BIN_DIR/sky-panel"
 
@@ -21,6 +22,7 @@ if [ ! -f "$CFG_DIR/theme.css" ]; then
 fi
 
 echo "Instalado em $BIN_DIR:"
+echo "  - $BIN_DIR/weather_core.py"
 echo "  - $BIN_DIR/waybar-weather"
 echo "  - $BIN_DIR/sky-panel"
 echo
