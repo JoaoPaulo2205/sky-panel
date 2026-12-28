@@ -161,7 +161,7 @@ O `install.ps1`:
 
 - Um ícone com a temperatura atual aparece na **bandeja do sistema** (canto inferior direito).
 - **Clique** no ícone para abrir/ocultar o painel.
-- **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja (se a busca estiver aberta, `Esc` fecha a busca primeiro).
+- **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja (se a tela de atualização finalizada estiver aberta, `Esc` fecha ela primeiro; caso contrário, também limpa/recolhe a busca).
 - Clique no **nome da cidade** no cabeçalho para buscar (debounce de `500ms`), navegar com `↑`/`↓`/`Tab`/`Shift+Tab` + `Enter`, ou clicar no **botão pinpoint** para usar a localização do dispositivo (`navigator.geolocation` com fallback por IP). Ao selecionar, a busca é limpa e recolhida automaticamente.
 - O rodapé e o tooltip da bandeja mostram o horário da **última atualização** e da **próxima atualização automática** (a cada 10 min).
 - **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, **`Atualizar sky-panel`** (atualiza em segundo plano sem abrir `cmd`, exibe barra de progresso com ícones animados e confirmação final com botão `OK`; no modo EXE usa `windows\update.ps1 -SwapOnly` para trocar o executável), `Sair` (encerra o app).
