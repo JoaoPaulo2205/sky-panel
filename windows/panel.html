@@ -162,15 +162,22 @@
   .results { display: flex; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto; }
   .res-item {
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
     color: var(--fg);
     font-size: 11.5px;
     text-align: left;
     padding: 5px 8px;
     border-radius: 7px;
     cursor: pointer;
+    outline: none;
   }
-  .res-item:hover { background: var(--surface); color: var(--accent); }
+  .res-item:hover,
+  .res-item:focus,
+  .res-item.active {
+    background: var(--surface);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
 
   .scroll {
     flex: 1;
@@ -458,7 +465,7 @@
       <button id="city-search-btn" class="btn-sm">Buscar</button>
       <button id="city-cancel-btn" class="btn-sm btn-ghost" title="Fechar">✕</button>
     </div>
-    <div id="city-results" class="results"></div>
+    <div id="city-results" class="results" role="listbox"></div>
   </div>
 
   <div id="scroll" class="scroll"></div>
@@ -486,6 +493,7 @@
   let searchReqId = 0;
   let locating = false;
   let UPDATE_STATE = null;
+  let activeResIdx = -1;
 
   function esc(str) {
     return String(str ?? "").replace(/[&<>"']/g, c => ({
@@ -726,7 +734,30 @@
     clearTimeout(searchTimer);
     searchTimer = null;
     searchReqId++;
+    activeResIdx = -1;
     document.getElementById("city-results").innerHTML = "";
+  }
+
+  function getResultButtons() {
+    return Array.from(document.querySelectorAll("#city-results .res-item"));
+  }
+
+  function setActiveResult(idx, focusEl = false) {
+    const btns = getResultButtons();
+    if (!btns.length) {
+      activeResIdx = -1;
+      return;
+    }
+    const clamped = ((idx % btns.length) + btns.length) % btns.length;
+    activeResIdx = clamped;
+    btns.forEach((b, i) => {
+      const isAct = i === clamped;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+    const target = btns[clamped];
+    target.scrollIntoView({ block: "nearest" });
+    if (focusEl) target.focus();
   }
 
   function resetCitySearch() {
@@ -747,6 +778,7 @@
     }
     if (!window.pywebview) return;
     const reqId = ++searchReqId;
+    activeResIdx = -1;
     box.innerHTML = `<div class="range">Buscando...</div>`;
     const items = await window.pywebview.api.search_city(q);
     if (reqId !== searchReqId) return;
@@ -755,9 +787,10 @@
       return;
     }
     box.innerHTML = items.map((c, idx) =>
-      `<button class="res-item" data-idx="${idx}">${esc(c.city)} <span style="color:var(--fg-muted)">(${c.lat.toFixed(2)}, ${c.lon.toFixed(2)})</span></button>`
+      `<button type="button" class="res-item" role="option" aria-selected="false" data-idx="${idx}">${esc(c.city)} <span style="color:var(--fg-muted)">(${c.lat.toFixed(2)}, ${c.lon.toFixed(2)})</span></button>`
     ).join("");
-    box.querySelectorAll(".res-item").forEach(btn => {
+    const btns = getResultButtons();
+    btns.forEach((btn, idx) => {
       btn.onclick = async () => {
         const picked = items[Number(btn.dataset.idx)];
         resetCitySearch();
@@ -766,6 +799,41 @@
         const res = await window.pywebview.api.set_city(picked.lat, picked.lon, picked.city);
         window.skySetState(res);
       };
+      btn.addEventListener("focus", () => setActiveResult(idx, false));
+      btn.addEventListener("mouseenter", () => setActiveResult(idx, false));
+      btn.addEventListener("keydown", e => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setActiveResult(idx + 1, true);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (idx === 0) {
+            activeResIdx = -1;
+            btns.forEach(b => {
+              b.classList.remove("active");
+              b.setAttribute("aria-selected", "false");
+            });
+            inp.focus();
+          } else {
+            setActiveResult(idx - 1, true);
+          }
+        } else if (e.key === "Tab" && !e.shiftKey && idx < btns.length - 1) {
+          e.preventDefault();
+          setActiveResult(idx + 1, true);
+        } else if (e.key === "Tab" && e.shiftKey) {
+          e.preventDefault();
+          if (idx === 0) {
+            activeResIdx = -1;
+            btns.forEach(b => {
+              b.classList.remove("active");
+              b.setAttribute("aria-selected", "false");
+            });
+            inp.focus();
+          } else {
+            setActiveResult(idx - 1, true);
+          }
+        }
+      });
     });
   }
 
@@ -837,7 +905,24 @@
     searchTimer = setTimeout(doSearchCity, 500);
   });
   document.getElementById("city-input").addEventListener("keydown", e => {
-    if (e.key === "Enter") doSearchCity();
+    const btns = getResultButtons();
+    if (e.key === "ArrowDown" && btns.length) {
+      e.preventDefault();
+      setActiveResult(activeResIdx < 0 ? 0 : activeResIdx + 1, true);
+    } else if (e.key === "ArrowUp" && btns.length) {
+      e.preventDefault();
+      setActiveResult(btns.length - 1, true);
+    } else if (e.key === "Tab" && !e.shiftKey && btns.length) {
+      e.preventDefault();
+      setActiveResult(0, true);
+    } else if (e.key === "Enter") {
+      if (activeResIdx >= 0 && btns[activeResIdx]) {
+        e.preventDefault();
+        btns[activeResIdx].click();
+      } else {
+        doSearchCity();
+      }
+    }
   });
   document.getElementById("update-ok-btn").onclick = async () => {
     UPDATE_STATE = null;
