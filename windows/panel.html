@@ -89,6 +89,62 @@
     color: var(--fg-muted);
     margin-top: 2px;
   }
+  .hdr-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  .alert-btn {
+    position: relative;
+    color: #eab308;
+    border-color: rgba(234, 179, 8, 0.45);
+    background: rgba(234, 179, 8, 0.14);
+  }
+  .alert-btn:hover, .alert-btn.open {
+    color: #eab308;
+    border-color: #eab308;
+    background: rgba(234, 179, 8, 0.24);
+  }
+  .alert-btn.lvl-2 {
+    color: #fb923c;
+    border-color: rgba(249, 115, 22, 0.48);
+    background: rgba(249, 115, 22, 0.15);
+  }
+  .alert-btn.lvl-2:hover, .alert-btn.lvl-2.open {
+    color: #fb923c;
+    border-color: #f97316;
+    background: rgba(249, 115, 22, 0.26);
+  }
+  .alert-btn.lvl-3 {
+    color: var(--red);
+    border-color: rgba(243, 139, 168, 0.52);
+    background: rgba(243, 139, 168, 0.16);
+  }
+  .alert-btn.lvl-3:hover, .alert-btn.lvl-3.open {
+    color: var(--red);
+    border-color: var(--red);
+    background: rgba(243, 139, 168, 0.28);
+  }
+  :root[data-theme="light"] .alert-btn { color: #a16207; border-color: rgba(161, 98, 7, 0.42); }
+  :root[data-theme="light"] .alert-btn.lvl-2 { color: #c2410c; border-color: rgba(194, 65, 12, 0.45); }
+  :root[data-theme="light"] .alert-btn.lvl-3 { color: #b91c1c; border-color: rgba(185, 28, 28, 0.48); }
+  .alert-cnt {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--bg-dark);
+    border: 1px solid currentColor;
+    color: inherit;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 12px;
+    text-align: center;
+  }
   .icon-btn {
     width: 30px;
     height: 30px;
@@ -664,7 +720,10 @@
       </div>
       <div id="range" class="range">&nbsp;</div>
     </div>
-    <button id="refresh-btn" class="icon-btn" title="Atualizar dados"></button>
+    <div class="hdr-actions">
+      <button id="alert-btn" class="icon-btn alert-btn" style="display:none" title="Alertas INMET"></button>
+      <button id="refresh-btn" class="icon-btn" title="Atualizar dados"></button>
+    </div>
   </div>
 
   <div id="search-wrap" class="search-wrap">
@@ -707,7 +766,7 @@
   let locating = false;
   let UPDATE_STATE = null;
   let activeResIdx = -1;
-  const EXPANDED_ALERTS = new Set();
+  let ALERTS_OPEN = false;
 
   function esc(str) {
     return String(str ?? "").replace(/[&<>"']/g, c => ({
@@ -847,6 +906,24 @@
     rbtn.classList.toggle("spinning", REFRESHING);
     rbtn.disabled = REFRESHING;
 
+    const abtn = document.getElementById("alert-btn");
+    const hdrAlerts = (!REFRESHING && DATA && Array.isArray(DATA.alerts)) ? DATA.alerts.slice(0, 3) : [];
+    if (abtn) {
+      if (hdrAlerts.length) {
+        const maxLvl = Math.max(...hdrAlerts.map(a => Number(a.severity_level || 1)));
+        const lvlCls = maxLvl >= 3 ? "lvl-3" : (maxLvl === 2 ? "lvl-2" : "lvl-1");
+        const top = hdrAlerts[0];
+        const extra = hdrAlerts.length > 1 ? ` (+${hdrAlerts.length - 1})` : "";
+        abtn.className = `icon-btn alert-btn ${lvlCls}` + (ALERTS_OPEN ? " open" : "");
+        abtn.innerHTML = icon("alert") + (hdrAlerts.length > 1 ? `<span class="alert-cnt">${hdrAlerts.length}</span>` : "");
+        abtn.title = `INMET (${top.severity || "Alerta"}): ${top.title || "Aviso"}${extra} — clique para ${ALERTS_OPEN ? "ocultar" : "ver detalhes"}`;
+        abtn.style.display = "grid";
+      } else {
+        abtn.style.display = "none";
+        ALERTS_OPEN = false;
+      }
+    }
+
     const pbtn = document.getElementById("city-pin-btn");
     if (pbtn) {
       pbtn.innerHTML = icon("pin");
@@ -883,12 +960,10 @@
 
     const alerts = Array.isArray(DATA.alerts) ? DATA.alerts.slice(0, 3) : [];
     let alertsHtml = "";
-    if (alerts.length) {
+    if (alerts.length && ALERTS_OPEN) {
       alertsHtml = `<div class="alerts">` + alerts.map(al => {
-        const aid = String(al.id || al.title || "");
         const lvl = Number(al.severity_level || 1);
         const lvlCls = lvl >= 3 ? "lvl-3" : (lvl === 2 ? "lvl-2" : "lvl-1");
-        const expanded = EXPANDED_ALERTS.has(aid);
         const when = (al.upcoming && al.start) ? `Início ${al.start}` : (al.end ? `Até ${al.end}` : "");
         const sub = when ? `INMET • ${when}` : "INMET";
         const detailLines = [
@@ -896,16 +971,16 @@
           ...(Array.isArray(al.instructions) ? al.instructions.slice(0, 2) : []),
         ].filter(Boolean);
         return `
-          <button type="button" class="alert-item ${lvlCls}" data-alert-id="${esc(aid)}">
+          <button type="button" class="alert-item ${lvlCls}" title="Clique para ocultar">
             <div class="alert-head">
               <span class="alert-ic">${icon("alert")}</span>
               <div class="alert-txt">
                 <div class="alert-title">${esc(al.severity || "Alerta")}: ${esc(al.title || "Aviso meteorológico")}</div>
                 <div class="alert-sub">${esc(sub)}</div>
               </div>
-              <span class="alert-sub">${expanded ? "▾" : "▸"}</span>
+              <span class="alert-sub">✕</span>
             </div>
-            ${expanded && detailLines.length ? `<div class="alert-detail">${detailLines.map(l => `<div>• ${esc(l)}</div>`).join("")}</div>` : ""}
+            ${detailLines.length ? `<div class="alert-detail">${detailLines.map(l => `<div>• ${esc(l)}</div>`).join("")}</div>` : ""}
           </button>
         `;
       }).join("") + `</div>`;
@@ -984,9 +1059,7 @@
     scroll.innerHTML = html;
     scroll.querySelectorAll(".alert-item").forEach(btn => {
       btn.onclick = () => {
-        const aid = btn.dataset.alertId || "";
-        if (EXPANDED_ALERTS.has(aid)) EXPANDED_ALERTS.delete(aid);
-        else EXPANDED_ALERTS.add(aid);
+        ALERTS_OPEN = false;
         render();
       };
     });
@@ -1178,6 +1251,10 @@
   }
 
   document.getElementById("refresh-btn").onclick = doRefresh;
+  document.getElementById("alert-btn").onclick = () => {
+    ALERTS_OPEN = !ALERTS_OPEN;
+    render();
+  };
   document.getElementById("city-btn").onclick = () => {
     const w = document.getElementById("search-wrap");
     if (w.classList.contains("open")) {

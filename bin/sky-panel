@@ -337,7 +337,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self._result_btns: list[Gtk.Button] = []
         self._active_res_idx = -1
         self._suppress_search_changed = False
-        self._expanded_alerts: set[str] = set()
+        self._alerts_open = False
 
         if Gtk4LayerShell is not None and Gtk4LayerShell.is_supported():
             Gtk4LayerShell.init_for_window(self)
@@ -543,6 +543,41 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             font-size: 11px;
             padding: 3px 4px;
         }}
+        .sky-alert-toggle {{
+            min-width: 30px;
+            min-height: 30px;
+            padding: 0;
+            border-radius: 999px;
+            box-shadow: none;
+            background: alpha(@bt_yellow, 0.14);
+            border: 1px solid alpha(@bt_yellow, 0.48);
+            color: @bt_yellow;
+        }}
+        .sky-alert-toggle:hover,
+        .sky-alert-toggle.open {{
+            background: alpha(@bt_yellow, 0.25);
+            border-color: @bt_yellow;
+        }}
+        .sky-alert-toggle.lvl-2 {{
+            background: alpha(#f97316, 0.16);
+            border-color: alpha(#f97316, 0.50);
+            color: #fb923c;
+        }}
+        .sky-alert-toggle.lvl-2:hover,
+        .sky-alert-toggle.lvl-2.open {{
+            background: alpha(#f97316, 0.27);
+            border-color: #f97316;
+        }}
+        .sky-alert-toggle.lvl-3 {{
+            background: alpha(@bt_red, 0.16);
+            border-color: alpha(@bt_red, 0.52);
+            color: @bt_red;
+        }}
+        .sky-alert-toggle.lvl-3:hover,
+        .sky-alert-toggle.lvl-3.open {{
+            background: alpha(@bt_red, 0.28);
+            border-color: @bt_red;
+        }}
         .sky-alert-btn {{
             background: alpha(@bt_yellow, 0.12);
             color: @bt_fg;
@@ -739,13 +774,22 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self._hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._hdr_left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._hdr_left.set_hexpand(True)
+        self._hdr_right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        self._hdr_right.set_valign(Gtk.Align.CENTER)
+        self._alert_toggle_btn = Gtk.Button()
+        self._alert_toggle_btn.add_css_class("sky-alert-toggle")
+        self._alert_toggle_btn.set_valign(Gtk.Align.CENTER)
+        self._alert_toggle_btn.set_visible(False)
+        self._alert_toggle_btn.connect("clicked", lambda *_: self._toggle_alerts())
         self._refresh_btn = Gtk.Button()
         self._refresh_btn.add_css_class("sky-refresh")
         self._refresh_btn.set_valign(Gtk.Align.CENTER)
         self._refresh_btn.set_tooltip_text("Atualizar dados")
         self._refresh_btn.connect("clicked", lambda *_: self._trigger_refresh(force=True))
+        self._hdr_right.append(self._alert_toggle_btn)
+        self._hdr_right.append(self._refresh_btn)
         self._hdr.append(self._hdr_left)
-        self._hdr.append(self._refresh_btn)
+        self._hdr.append(self._hdr_right)
         self.card.append(self._hdr)
 
         # Barra de busca de cidade persistente (não perde foco/texto durante skeleton)
@@ -1101,7 +1145,34 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _toggle_alerts(self) -> None:
+        self._alerts_open = not self._alerts_open
+        self._render()
+
+    def _update_alert_btn(self) -> None:
+        alerts = (self.data.get("alerts") or []) if (not self.refreshing and self.data) else []
+        if not alerts:
+            self._alert_toggle_btn.set_visible(False)
+            self._alerts_open = False
+            return
+        max_lvl = max(int(a.get("severity_level") or 1) for a in alerts[:3])
+        lvl_cls = "lvl-3" if max_lvl >= 3 else ("lvl-2" if max_lvl == 2 else "lvl-1")
+        for cls in ("lvl-1", "lvl-2", "lvl-3", "open"):
+            self._alert_toggle_btn.remove_css_class(cls)
+        self._alert_toggle_btn.add_css_class(lvl_cls)
+        if self._alerts_open:
+            self._alert_toggle_btn.add_css_class("open")
+        top = alerts[0]
+        extra = f" (+{len(alerts) - 1})" if len(alerts) > 1 else ""
+        action = "ocultar" if self._alerts_open else "ver detalhes"
+        self._alert_toggle_btn.set_tooltip_text(
+            f"INMET ({top.get('severity', 'Alerta')}): {top.get('title', 'Aviso')}{extra} — clique para {action}"
+        )
+        self._alert_toggle_btn.set_child(make_svg_icon("alert", size=15, fallback_glyph="󰀪"))
+        self._alert_toggle_btn.set_visible(True)
+
     def _update_refresh_btn(self) -> None:
+        self._update_alert_btn()
         if self.refreshing:
             self._refresh_btn.add_css_class("spinning")
             self._refresh_btn.set_sensitive(False)
@@ -1257,20 +1328,19 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             self._scroll.set_max_content_height(600)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
-        # Alertas oficiais INMET (Brasil) — ocultos quando não há avisos
+        # Alertas oficiais INMET (Brasil) — abertos apenas ao clicar no ícone do cabeçalho
         alerts = d.get("alerts") or []
-        if alerts:
+        if alerts and self._alerts_open:
             abox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             for al in alerts[:3]:
-                aid = str(al.get("id") or al.get("title") or "")
                 lvl = int(al.get("severity_level") or 1)
                 lvl_cls = "lvl-3" if lvl >= 3 else ("lvl-2" if lvl == 2 else "lvl-1")
-                expanded = aid in self._expanded_alerts
 
                 btn = Gtk.Button()
                 btn.add_css_class("sky-alert-btn")
                 btn.add_css_class(lvl_cls)
                 btn.set_hexpand(True)
+                btn.set_tooltip_text("Clique para ocultar")
 
                 outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 outer.set_hexpand(True)
@@ -1293,38 +1363,27 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
                 sub_lbl.add_css_class("sky-alert-sub")
                 tcol.append(at)
                 tcol.append(sub_lbl)
-                caret = Gtk.Label(label="▾" if expanded else "▸")
-                caret.add_css_class("sky-alert-sub")
+                close_lbl = Gtk.Label(label="✕")
+                close_lbl.add_css_class("sky-alert-sub")
                 head.append(aic)
                 head.append(tcol)
-                head.append(caret)
+                head.append(close_lbl)
                 outer.append(head)
 
-                if expanded:
-                    lines = []
-                    for r in (al.get("risks") or [])[:2]:
-                        lines.append(f"• {r}")
-                    for ins in (al.get("instructions") or [])[:2]:
-                        lines.append(f"• {ins}")
-                    if lines:
-                        dl = Gtk.Label(label="\n".join(lines), xalign=0)
-                        dl.add_css_class("sky-alert-detail")
-                        dl.set_wrap(True)
-                        dl.set_max_width_chars(58)
-                        outer.append(dl)
+                lines = []
+                for r in (al.get("risks") or [])[:2]:
+                    lines.append(f"• {r}")
+                for ins in (al.get("instructions") or [])[:2]:
+                    lines.append(f"• {ins}")
+                if lines:
+                    dl = Gtk.Label(label="\n".join(lines), xalign=0)
+                    dl.add_css_class("sky-alert-detail")
+                    dl.set_wrap(True)
+                    dl.set_max_width_chars(58)
+                    outer.append(dl)
 
                 btn.set_child(outer)
-
-                def make_toggle(alert_id: str):
-                    def _on_click(*_a) -> None:
-                        if alert_id in self._expanded_alerts:
-                            self._expanded_alerts.remove(alert_id)
-                        else:
-                            self._expanded_alerts.add(alert_id)
-                        self._render()
-                    return _on_click
-
-                btn.connect("clicked", make_toggle(aid))
+                btn.connect("clicked", lambda *_: self._toggle_alerts())
                 abox.append(btn)
             body.append(abox)
 
