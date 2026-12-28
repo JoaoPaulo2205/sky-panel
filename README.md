@@ -48,7 +48,9 @@ sky-panel/
 │   ├── sky_panel_win.py      # Bandeja pystray + painel WebView2 (Windows 10/11)
 │   ├── panel.html            # Interface HTML/CSS/JS sem dependências externas
 │   ├── requirements.txt      # pystray, Pillow, pywebview
-│   └── build.ps1             # Script PyInstaller para gerar dist\sky-panel.exe
+│   ├── build.ps1             # Script PyInstaller para gerar dist\sky-panel.exe
+│   ├── install.ps1           # Instala (EXE ou Python/pythonw) + ativa início automático
+│   └── uninstall.ps1         # Remove atalhos e executável instalado
 ├── config/
 │   ├── weather.example.json  # Exemplo de coordenadas fixas
 │   ├── theme.example.css     # Exemplo de paleta CSS (@define-color bt_*)
@@ -104,29 +106,47 @@ pkill -SIGUSR2 waybar
 
 ## Uso e build no Windows 10 / 11
 
-> **Nota:** o cliente Windows usa **WebView2** (já incluído no Windows 10/11 atualizado), `pystray` e `Pillow` — leve, sem instalar runtimes pesados e sem mexer no sistema. Ainda precisa ser testado/compilado diretamente em uma máquina Windows 10/11.
+> **Nota:** o cliente Windows usa **WebView2** (já incluído no Windows 10/11 atualizado), `pystray` e `Pillow` — leve, sem instalar runtimes pesados e sem privilégios de administrador.
 
-### Rodando via Python
+### Instalação rápida (dependências + início automático)
 
 ```powershell
 git clone https://github.com/JoaoPaulo2205/sky-panel.git
 cd sky-panel
-python -m pip install -r windows\requirements.txt
-python windows\sky_panel_win.py
+powershell -ExecutionPolicy Bypass -File windows\install.ps1
 ```
 
-- Um ícone com a temperatura atual aparece na **bandeja do sistema** (canto inferior direito).
-- **Clique** no ícone para abrir/fechar o painel (`Esc` também oculta).
-- Clique no **nome da cidade** no cabeçalho para buscar e salvar outra cidade pelo nome.
-- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, `Sair`.
+O `install.ps1`:
+- Instala `windows\requirements.txt` (ou copia `dist\sky-panel.exe` para `%LOCALAPPDATA%\Programs\sky-panel\` se já tiver compilado).
+- Cria atalho no **Menu Iniciar** e na pasta **Startup** (`shell:startup`) para iniciar sozinho ao ligar o Windows (usando `pythonw.exe` sem janela de console no modo Python).
+- Inicia o Sky Panel imediatamente (use `-NoStart` ou `-NoStartup` se quiser pular).
 
-### Gerando executável único (`sky-panel.exe`)
+- Um ícone com a temperatura atual aparece na **bandeja do sistema** (canto inferior direito).
+- **Clique** no ícone para abrir/ocultar o painel.
+- **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja.
+- Clique no **nome da cidade** no cabeçalho para buscar e salvar outra cidade pelo nome.
+- O rodapé e o tooltip da bandeja mostram o horário da **última atualização** e da **próxima atualização automática** (a cada 10 min).
+- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, `Sair` (encerra o app).
+
+### Gerando executável único (`sky-panel.exe`) e já instalando
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Install
+```
+
+Ou apenas compilar sem instalar:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
-O executável é gerado em `dist\sky-panel.exe`. Para iniciar com o Windows, basta colocar um atalho dele em `Win + R` → `shell:startup`.
+### Desinstalando
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1
+```
+
+*(Adicione `-RemoveData` para apagar também `%APPDATA%\sky-panel` e `%LOCALAPPDATA%\sky-panel`.)*
 
 ### Caminhos no Windows
 

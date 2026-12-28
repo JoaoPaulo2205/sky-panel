@@ -1,9 +1,13 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$Install
+)
+
+$ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..")
 
-Write-Host "Instalando dependências..."
+Write-Host "Instalando dependencias..."
 python -m pip install --upgrade pip
 python -m pip install -r (Join-Path $ScriptDir "requirements.txt") pyinstaller
 
@@ -23,4 +27,10 @@ try {
     Pop-Location
 }
 
-Write-Host "Concluído! Executável em: $RepoRoot\dist\sky-panel.exe"
+Write-Host "Concluido! Executavel em: $RepoRoot\dist\sky-panel.exe"
+
+if ($Install) {
+    & (Join-Path $ScriptDir "install.ps1")
+} else {
+    Write-Host "Para instalar com inicio automatico no Windows, rode: powershell -ExecutionPolicy Bypass -File windows\install.ps1"
+}

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import subprocess
@@ -27,7 +28,8 @@ import weather_core as wcore  # noqa: E402
 ICONS_DIR = BASE_DIR / "assets" / "icons"
 PANEL_HTML = BASE_DIR / "windows" / "panel.html"
 WIN_W = 520
-WIN_H = 415
+WIN_H = 420
+MARGIN_PX = 12
 
 
 def load_svgs() -> dict[str, str]:
@@ -58,17 +60,40 @@ def detect_windows_theme() -> str:
         return "dark"
 
 
-def get_bottom_right_pos(w: int, h: int) -> tuple[int, int]:
-    margin = 12
+def get_cache_age_sec() -> float:
+    cp = wcore.get_cache_path()
+    if not cp.is_file():
+        return float(wcore.TTL_SEC)
+    try:
+        return max(0.0, time.time() - cp.stat().st_mtime)
+    except OSError:
+        return float(wcore.TTL_SEC)
+
+
+def format_next_refresh(next_ts: float) -> str:
+    return dt.datetime.fromtimestamp(next_ts).strftime("%H:%M")
+
+
+def get_bottom_right_pos_fallback(w: int, h: int) -> tuple[int, int]:
     if sys.platform == "win32":
         try:
             import ctypes
             from ctypes import wintypes
 
+            user32 = ctypes.windll.user32
             rect = wintypes.RECT()
             SPI_GETWORKAREA = 0x0030
-            ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
-            return max(0, rect.right - w - margin), max(0, rect.bottom - h - margin)
+            user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
+            dpi = 96
+            try:
+                dpi = int(user32.GetDpiForSystem()) or 96
+            except Exception:
+                dpi = 96
+            scale = dpi / 96.0
+            win_w = int(round(w * scale))
+            win_h = int(round(h * scale))
+            margin = int(round(MARGIN_PX * scale))
+            return max(0, rect.right - win_w - margin), max(0, rect.bottom - win_h - margin)
         except Exception:
             pass
     return 100, 100
@@ -92,7 +117,7 @@ def make_tray_image(temp: int | None, css_class: str):
 
     label = f"{temp}°" if temp is not None else "--"
     font = None
-    for candidate in ("segoeui.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+    for candidate in ("segoeuib.ttf", "segoeui.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
         try:
             font = ImageFont.truetype(candidate, 28)
             break
@@ -139,6 +164,10 @@ class SkyPanelController:
         self.window = None
         self.tray = None
         self._visible = False
+        self._quitting = False
+        self._hooked = False
+        self._last_hide_ts = 0.0
+        self._next_refresh_ts = time.time() + max(0.0, wcore.TTL_SEC - get_cache_age_sec())
         self._stop_event = threading.Event()
 
     def build_state(self) -> dict[str, Any]:
@@ -147,6 +176,8 @@ class SkyPanelController:
             "theme": detect_windows_theme(),
             "refreshing": self.refreshing,
             "data": self.data,
+            "next_refresh": format_next_refresh(self._next_refresh_ts),
+            "ttl_min": max(1, wcore.TTL_SEC // 60),
         }
 
     def push_state(self) -> None:
@@ -158,6 +189,18 @@ class SkyPanelController:
         except Exception:
             pass
 
+    def _tray_tooltip(self) -> str:
+        d = self.data
+        if not d:
+            return f"Sky Panel — Sem dados\nPróx. atual.: {format_next_refresh(self._next_refresh_ts)}"
+        city = str(d.get("city", "Local"))
+        temp = d.get("temp", "--")
+        upd = str(d.get("updated_at", "--:--"))
+        nxt = format_next_refresh(self._next_refresh_ts)
+        # Limite do tooltip na bandeja do Windows: 127 caracteres
+        txt = f"{city} • {temp}°C\nAtualizado {upd} • Próx. {nxt}"
+        return txt[:127]
+
     def update_tray(self) -> None:
         if self.tray is None:
             return
@@ -165,10 +208,7 @@ class SkyPanelController:
         temp = int(d["temp"]) if d and "temp" in d else None
         cls = str(d.get("css_class", "cloudy")) if d else "cloudy"
         self.tray.icon = make_tray_image(temp, cls)
-        if d:
-            self.tray.title = f"{d.get('city', 'Local')} • {d.get('temp', '--')}°C • {d.get('status', '')}"
-        else:
-            self.tray.title = "Sky Panel — Sem dados"
+        self.tray.title = self._tray_tooltip()
 
     def do_refresh(self, force: bool = True) -> dict[str, Any]:
         self.refreshing = True
@@ -176,15 +216,123 @@ class SkyPanelController:
         fresh = wcore.fetch_weather(force=force)
         if fresh:
             self.data = fresh
+        self._next_refresh_ts = time.time() + wcore.TTL_SEC
         self.refreshing = False
         self.update_tray()
         self.push_state()
         return self.build_state()
 
+    def _run_on_form(self, fn) -> bool:
+        if self.window is None or sys.platform != "win32":
+            return False
+        form = getattr(self.window, "native", None)
+        if form is None:
+            return False
+        try:
+            if getattr(form, "InvokeRequired", False):
+                from System import Action  # type: ignore[import-not-found]
+
+                form.BeginInvoke(Action(fn))
+            else:
+                fn()
+            return True
+        except Exception:
+            return False
+
+    def _position_bottom_right_winforms(self, form) -> None:
+        """Usa WorkingArea e Width/Height do próprio WinForms — imune a divergência de DPI."""
+        try:
+            import ctypes
+            from System.Drawing import Point  # type: ignore[import-not-found]
+            from System.Windows.Forms import Screen  # type: ignore[import-not-found]
+
+            wa = Screen.FromControl(form).WorkingArea
+            scale = 1.0
+            try:
+                hwnd = int(form.Handle.ToInt64())
+                dpi = int(ctypes.windll.user32.GetDpiForWindow(hwnd))
+                if dpi > 0:
+                    scale = dpi / 96.0
+            except Exception:
+                pass
+            margin = int(round(MARGIN_PX * scale))
+            x = max(int(wa.Left), int(wa.Right) - int(form.Width) - margin)
+            y = max(int(wa.Top), int(wa.Bottom) - int(form.Height) - margin)
+            form.Location = Point(x, y)
+        except Exception:
+            x, y = get_bottom_right_pos_fallback(WIN_W, WIN_H)
+            try:
+                self.window.move(x, y)  # type: ignore[union-attr]
+            except Exception:
+                pass
+
+    def _hook_winforms_events(self) -> None:
+        if self._hooked or self.window is None or sys.platform != "win32":
+            return
+        form = getattr(self.window, "native", None)
+        if form is None:
+            return
+
+        def attach() -> None:
+            if self._hooked:
+                return
+            self._hooked = True
+            try:
+                form.ShowInTaskbar = False
+                form.TopMost = True
+                form.KeyPreview = True
+            except Exception:
+                pass
+
+            def on_deactivate(_sender, _args) -> None:
+                if self._visible and not self._quitting:
+                    self.hide_window()
+
+            def on_key_down(_sender, args) -> None:
+                try:
+                    if str(args.KeyCode) == "Escape":
+                        self.hide_window()
+                except Exception:
+                    pass
+
+            try:
+                form.Deactivate += on_deactivate
+            except Exception:
+                pass
+            try:
+                form.KeyDown += on_key_down
+            except Exception:
+                pass
+
+        self._run_on_form(attach)
+
     def show_window(self) -> None:
         if self.window is None:
             return
-        x, y = get_bottom_right_pos(WIN_W, WIN_H)
+
+        def do_show_winforms() -> None:
+            form = self.window.native  # type: ignore[union-attr]
+            self._hook_winforms_events()
+            form.TopMost = True
+            self._position_bottom_right_winforms(form)
+            form.Show()
+            self._position_bottom_right_winforms(form)
+            form.BringToFront()
+            form.Activate()
+            try:
+                if form.ActiveControl is not None:
+                    form.ActiveControl.Focus()
+                else:
+                    form.Focus()
+            except Exception:
+                pass
+            self._visible = True
+            threading.Thread(target=self.push_state, daemon=True).start()
+
+        if self._run_on_form(do_show_winforms):
+            return
+
+        x, y = get_bottom_right_pos_fallback(WIN_W, WIN_H)
         try:
             self.window.move(x, y)
             self.window.show()
@@ -196,17 +344,30 @@ class SkyPanelController:
     def hide_window(self) -> None:
         if self.window is None:
             return
+        self._last_hide_ts = time.monotonic()
+        self._visible = False
+
+        def do_hide_winforms() -> None:
+            try:
+                self.window.native.Hide()  # type: ignore[union-attr]
+            except Exception:
+                pass
+
+        if self._run_on_form(do_hide_winforms):
+            return
         try:
             self.window.hide()
-            self._visible = False
         except Exception:
             pass
 
     def toggle_window(self) -> None:
         if self._visible:
             self.hide_window()
-        else:
-            self.show_window()
+            return
+        # Evita reabrir imediatamente se Deactivate acabou de ocultar ao clicar no ícone da bandeja
+        if (time.monotonic() - self._last_hide_ts) < 0.35:
+            return
+        self.show_window()
 
     def open_config_dir(self) -> None:
         cfg_dir = wcore.get_config_dir()
@@ -217,17 +378,23 @@ class SkyPanelController:
             subprocess.Popen(["xdg-open", str(cfg_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _auto_loop(self) -> None:
-        if wcore.load_cache(ignore_ttl=False) is None:
+        if get_cache_age_sec() >= wcore.TTL_SEC:
             self.do_refresh(force=True)
-        while not self._stop_event.wait(wcore.TTL_SEC):
-            self.do_refresh(force=True)
+        else:
+            self._next_refresh_ts = time.time() + max(5.0, wcore.TTL_SEC - get_cache_age_sec())
+            self.update_tray()
+            self.push_state()
+        # Acorda a cada 30s para respeitar o TTL mesmo após hibernar/suspender o Windows
+        while not self._stop_event.wait(30):
+            if get_cache_age_sec() >= wcore.TTL_SEC:
+                self.do_refresh(force=True)
 
     def run(self) -> int:
         import pystray
         import webview
 
         api = SkyPanelAPI(self)
-        x, y = get_bottom_right_pos(WIN_W, WIN_H)
+        x, y = get_bottom_right_pos_fallback(WIN_W, WIN_H)
         self.window = webview.create_window(
             "Sky Panel",
             url=PANEL_HTML.as_uri(),
@@ -239,9 +406,21 @@ class SkyPanelController:
             frameless=True,
             on_top=True,
             hidden=True,
-            easy_drag=True,
+            easy_drag=False,
             background_color="#1E1E2E" if detect_windows_theme() != "light" else "#F6F7FB",
         )
+
+        def on_closing():
+            if self._quitting:
+                return True
+            self.hide_window()
+            return False
+
+        def on_shown() -> None:
+            self._hook_winforms_events()
+
+        self.window.events.closing += on_closing
+        self.window.events.shown += on_shown
 
         def on_tray_open(_icon, _item=None) -> None:
             self.toggle_window()
@@ -253,6 +432,7 @@ class SkyPanelController:
             self.open_config_dir()
 
         def on_tray_quit(_icon, _item=None) -> None:
+            self._quitting = True
             self._stop_event.set()
             if self.tray is not None:
                 self.tray.stop()
@@ -274,7 +454,7 @@ class SkyPanelController:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Sair", on_tray_quit),
         )
-        self.tray = pystray.Icon("sky-panel", init_img, "Sky Panel", menu)
+        self.tray = pystray.Icon("sky-panel", init_img, self._tray_tooltip(), menu)
 
         def start_tray() -> None:
             self.tray.run()
@@ -288,7 +468,19 @@ class SkyPanelController:
 def main() -> int:
     if "--print-status" in sys.argv[1:]:
         ctl = SkyPanelController()
-        print(json.dumps({"icons": len(ctl.icons), "theme": detect_windows_theme(), "config_dir": str(wcore.get_config_dir()), "cache_path": str(wcore.get_cache_path()), "has_data": ctl.data is not None}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "icons": len(ctl.icons),
+                    "theme": detect_windows_theme(),
+                    "config_dir": str(wcore.get_config_dir()),
+                    "cache_path": str(wcore.get_cache_path()),
+                    "has_data": ctl.data is not None,
+                    "next_refresh": format_next_refresh(ctl._next_refresh_ts),
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
     return SkyPanelController().run()
 

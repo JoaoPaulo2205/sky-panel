@@ -337,6 +337,8 @@
   let DATA = null;
   let REFRESHING = false;
   let SHOW_7 = false;
+  let NEXT_REFRESH = "";
+  let TTL_MIN = 10;
 
   function esc(str) {
     return String(str ?? "").replace(/[&<>"']/g, c => ({
@@ -462,7 +464,8 @@
     }
 
     scroll.innerHTML = html;
-    footer.textContent = `Fonte: ${DATA.source || "Open-Meteo"}  •  Atualizado às ${DATA.updated_at || "—"}`;
+    const nextTxt = NEXT_REFRESH ? `  •  Próx. ${NEXT_REFRESH} (${TTL_MIN} min)` : "";
+    footer.textContent = `Fonte: ${DATA.source || "Open-Meteo"}  •  Atualizado às ${DATA.updated_at || "—"}${nextTxt}`;
 
     const tbtn = document.getElementById("toggle-7");
     if (tbtn) {
@@ -480,6 +483,8 @@
   window.skySetState = function(state) {
     if (state.icons) ICONS = state.icons;
     if (state.theme) applyTheme(state.theme);
+    if (state.next_refresh) NEXT_REFRESH = state.next_refresh;
+    if (state.ttl_min) TTL_MIN = state.ttl_min;
     REFRESHING = Boolean(state.refreshing);
     if ("data" in state) DATA = state.data;
     render();
