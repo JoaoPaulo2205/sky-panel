@@ -59,6 +59,7 @@ THEME_CSS_CANDIDATES = (
 ICONS_DIR_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "assets" / "icons",
     DATA_HOME / "sky-panel" / "icons",
+    Path("/usr/share/sky-panel/icons"),
 )
 
 Rsvg = None

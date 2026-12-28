@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sky Panel (Tray)
+Comment=Ícone de clima na bandeja do sistema (Open-Meteo)
+Exec=sky-panel-tray
+Icon=weather-few-clouds
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

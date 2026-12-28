@@ -28,13 +28,20 @@ def decode_wmo(code: int, is_day: bool) -> tuple[str, str, str, str]:
 
 def main() -> int:
     force = os.environ.get("REFRESH") == "1" or "--refresh" in sys.argv[1:]
+    plain = "--plain" in sys.argv[1:] or "--text" in sys.argv[1:]
     data = fetch_weather(force=force)
     if not data:
-        print(json.dumps({"text": "󰖐 --°C", "tooltip": "Sem dados de clima", "class": "cloudy"}, ensure_ascii=False))
+        if plain:
+            print("󰖐 --°C")
+        else:
+            print(json.dumps({"text": "󰖐 --°C", "tooltip": "Sem dados de clima", "class": "cloudy"}, ensure_ascii=False))
         return 0
 
     rain_badge = f"  󰖗 {data['rain_prob']}%" if (data.get("precip_mm", 0) > 0 or data.get("rain_prob", 0) >= 40) else ""
     text = f"{data['icon']}  {data['temp']}°C{rain_badge}"
+    if plain:
+        print(text)
+        return 0
     tooltip = (
         f"{data['city']} • {data['status']}\n"
         f"Temperatura: {data['temp']}°C  (sensação {data['feels_like']}°C)\n"

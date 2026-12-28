@@ -81,7 +81,11 @@ sky-panel/
 │   ├── weather.example.json  # Exemplo de coordenadas fixas
 │   ├── theme.example.css     # Exemplo de paleta CSS (@define-color bt_*)
 │   ├── waybar.jsonc          # Snippet do módulo custom/weather
-│   └── waybar.css            # Snippet de estilos para a Waybar
+│   ├── waybar.css            # Snippet de estilos para a Waybar
+│   ├── polybar.ini           # Snippet de módulo para Polybar (X11 / i3 / bspwm)
+│   └── sky-panel-tray.desktop # Atalho XDG / autostart para GNOME, KDE, XFCE, Cinnamon
+├── packaging/
+│   └── aur/PKGBUILD          # Receita Arch Linux / AUR (sky-panel-git)
 ├── install.sh                # Instalador rápido para Linux
 ├── LICENSE                   # MIT
 └── README.md
@@ -140,7 +144,7 @@ pkill -SIGUSR2 waybar
 
 ### Usando fora da Waybar (KDE, XFCE, Cinnamon, GNOME, Polybar...)
 
-O `sky-panel-tray` cria um ícone com a temperatura na bandeja via D-Bus (`StatusNotifierItem`, sem precisar de `AppIndicator3`/`GTK3` ou `Pillow`). Basta iniciar em segundo plano (ou adicionar ao autostart da sua DE):
+O `sky-panel-tray` cria um ícone com a temperatura na bandeja via D-Bus (`StatusNotifierItem`, sem precisar de `AppIndicator3`/`GTK3` ou `Pillow`). Basta iniciar em segundo plano (ou copiar [`config/sky-panel-tray.desktop`](config/sky-panel-tray.desktop) para `~/.config/autostart/` — se instalou via `install.sh` e `~/.local/bin` não estiver no `PATH` da sessão, ajuste `Exec=` para o caminho completo):
 
 ```bash
 ~/.local/bin/sky-panel-tray &
@@ -149,6 +153,23 @@ O `sky-panel-tray` cria um ícone com a temperatura na bandeja via D-Bus (`Statu
 - **Clique** no ícone abre o painel `sky-panel` (com SVGs próprios, sem precisar de Nerd Font).
 - **Botão direito:** `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração` e `Sair`.
 - Atualiza automaticamente a cada 10 minutos. *(No GNOME, ative a extensão **AppIndicator and KStatusNotifierItem Support**.)*
+
+Para **Polybar** (X11 / i3 / bspwm) ou scripts de barra simples, use [`config/polybar.ini`](config/polybar.ini) e a flag `--plain` do `waybar-weather`:
+
+```bash
+~/.local/bin/waybar-weather --plain
+```
+
+### Empacotamento Arch Linux (AUR `PKGBUILD`)
+
+Há uma receita pronta em [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) (`sky-panel-git`) que instala os scripts em `/usr/lib/sky-panel/`, symlinks em `/usr/bin/`, os 19 SVGs em `/usr/share/sky-panel/icons/` e o `.desktop` em `/usr/share/applications/`:
+
+```bash
+cd packaging/aur
+makepkg -si
+```
+
+*(Empacotamento Flatpak fica para quando houver uma release versionada/tag.)*
 
 ### Atualizando (Linux)
 
@@ -239,7 +260,8 @@ Exemplo:
 ### Variáveis de ambiente e flags (Linux)
 
 - `REFRESH=1` ou `--refresh` no `waybar-weather`: ignora o cache de 10 minutos e busca dados novos.
-- `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_BIN_HOME`.
+- `--plain` (ou `--text`) no `waybar-weather`: imprime apenas o texto puro (ex.: `󰖗  24°C  󰖗 35%`) para Polybar, tmux, i3blocks e similares.
+- `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`.
 
 ### Temas (Linux)
 
