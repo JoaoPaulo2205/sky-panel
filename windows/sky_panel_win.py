@@ -28,7 +28,7 @@ import weather_core as wcore  # noqa: E402
 ICONS_DIR = BASE_DIR / "assets" / "icons"
 PANEL_HTML = BASE_DIR / "windows" / "panel.html"
 WIN_W = 520
-WIN_H = 420
+WIN_H = 344
 MARGIN_PX = 12
 
 
