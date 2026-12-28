@@ -47,8 +47,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          gh release view $TAG *> $null
+          gh release view $env:TAG *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $TAG --title "Sky Panel $TAG" --generate-notes
+            gh release create $env:TAG --title "Sky Panel $env:TAG" --generate-notes
           }
-          gh release upload $TAG "dist\sky-panel.exe" --clobber
+          gh release upload $env:TAG "dist\sky-panel.exe" --clobber
