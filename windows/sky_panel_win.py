@@ -326,24 +326,6 @@ class SkyPanelController:
             except Exception:
                 pass
 
-    def _ensure_child_controls_visible(self, form) -> None:
-        try:
-            from System.Windows.Forms import DockStyle  # type: ignore[import-not-found]
-
-            for ctrl in form.Controls:
-                try:
-                    ctrl.Visible = True
-                    ctrl.Dock = DockStyle.Fill
-                    ctrl.Bounds = form.ClientRectangle
-                    ctrl.Refresh()
-                except Exception:
-                    continue
-            form.PerformLayout()
-            form.Invalidate(True)
-            form.Update()
-        except Exception:
-            pass
-
     def _hook_winforms_events(self) -> None:
         if self._hooked or self.window is None or sys.platform != "win32":
             return
@@ -355,8 +337,9 @@ class SkyPanelController:
             if self._hooked:
                 return
             self._hooked = True
+            # Nao alterar ShowInTaskbar/FormBorderStyle aqui: no WinForms isso chama
+            # RecreateHandle() e desacopla o WebView2 (deixando o painel em branco).
             try:
-                form.ShowInTaskbar = False
                 form.TopMost = True
                 form.KeyPreview = True
             except Exception:
@@ -387,7 +370,6 @@ class SkyPanelController:
     def show_window(self) -> None:
         if self.window is None:
             return
-        # Usa window.show() do pywebview para ativar corretamente o controller do WebView2
         try:
             self.window.show()
         except Exception:
@@ -402,7 +384,6 @@ class SkyPanelController:
             try:
                 form.TopMost = True
                 self._position_bottom_right_winforms(form)
-                self._ensure_child_controls_visible(form)
                 form.BringToFront()
                 form.Activate()
                 if form.ActiveControl is not None:
