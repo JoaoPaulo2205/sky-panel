@@ -1,0 +1,10 @@
+{
+    "custom/weather": {
+        "exec": "~/.local/bin/waybar-weather",
+        "return-type": "json",
+        "interval": 600,
+        "signal": 8,
+        "on-click": "~/.local/bin/sky-panel",
+        "on-click-right": "REFRESH=1 ~/.local/bin/waybar-weather && pkill -SIGRTMIN+8 waybar"
+    }
+}

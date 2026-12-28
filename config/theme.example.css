@@ -1,0 +1,11 @@
+/* Paleta de exemplo para o Sky Panel (copie para ~/.config/sky-panel/theme.css) */
+@define-color bt_bg #1E1E2E;
+@define-color bt_bg_dark #181825;
+@define-color bt_surface #313244;
+@define-color bt_fg #CDD6F4;
+@define-color bt_fg_muted #A6ADC8;
+@define-color bt_accent #89B4FA;
+@define-color bt_border rgba(205, 214, 244, 0.14);
+@define-color bt_yellow #F9E2AF;
+@define-color bt_blue #89B4FA;
+@define-color bt_red #F38BA8;

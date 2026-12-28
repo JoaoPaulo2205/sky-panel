@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.tmp
+weather.json
+weather-data.json
+theme.css
+.DS_Store
+Thumbs.db

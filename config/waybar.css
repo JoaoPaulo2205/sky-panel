@@ -1,0 +1,35 @@
+#custom-weather {
+    background: @hover_bg;
+    border-radius: 999px;
+    margin: 4px 2px;
+    padding: 0 10px;
+    font-weight: 600;
+    color: @fg;
+    transition: all 180ms ease;
+}
+
+#custom-weather:hover {
+    background: @accent_soft;
+}
+
+#custom-weather.clear-day {
+    color: @yellow;
+}
+
+#custom-weather.clear-night {
+    color: @blue;
+}
+
+#custom-weather.cloudy {
+    color: @fg;
+}
+
+#custom-weather.rain {
+    color: @blue;
+    font-weight: bold;
+}
+
+#custom-weather.storm {
+    color: @red;
+    font-weight: bold;
+}

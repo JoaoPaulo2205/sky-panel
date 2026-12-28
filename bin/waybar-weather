@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""waybar-weather — Coleta meteorológica via Open-Meteo (best_match: ECMWF/ICON/GFS)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+CACHE_PATH = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "weather-data.json"
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+CFG_CANDIDATES = (
+    CONFIG_HOME / "sky-panel" / "weather.json",
+    CONFIG_HOME / "weather.json",
+)
+TTL_SEC = 600  # 10 min
+
+# WMO Weather interpretation codes -> (label_pt, icon_dia, icon_noite, css_class)
+WMO_MAP: dict[int, tuple[str, str, str, str]] = {
+    0: ("Ensolarado", "󰖙", "󰖔", "clear"),
+    1: ("Poucas nuvens", "󰖕", "󰼱", "clear"),
+    2: ("Parcialmente nublado", "󰖕", "󰼱", "cloudy"),
+    3: ("Nublado", "󰖐", "󰖐", "cloudy"),
+    45: ("Neblina", "󰖑", "󰖑", "cloudy"),
+    48: ("Neblina densa", "󰖑", "󰖑", "cloudy"),
+    51: ("Garoa leve", "󰖗", "󰖗", "rain"),
+    53: ("Garoa", "󰖗", "󰖗", "rain"),
+    55: ("Garoa forte", "󰖗", "󰖗", "rain"),
+    56: ("Garoa gelada", "󰖗", "󰖗", "rain"),
+    57: ("Garoa gelada forte", "󰖗", "󰖗", "rain"),
+    61: ("Chuva leve", "󰖗", "󰖗", "rain"),
+    63: ("Chuva", "󰖖", "󰖖", "rain"),
+    65: ("Chuva forte", "󰖖", "󰖖", "rain"),
+    66: ("Chuva congelante", "󰖖", "󰖖", "rain"),
+    67: ("Chuva forte congelante", "󰖖", "󰖖", "rain"),
+    71: ("Neve leve", "󰖘", "󰖘", "cloudy"),
+    73: ("Neve", "󰖘", "󰖘", "cloudy"),
+    75: ("Neve forte", "󰖘", "󰖘", "cloudy"),
+    77: ("Granizo fino", "󰖘", "󰖘", "cloudy"),
+    80: ("Pancadas leves", "󰖗", "󰖗", "rain"),
+    81: ("Pancadas de chuva", "󰖖", "󰖖", "rain"),
+    82: ("Pancadas fortes", "󰖖", "󰖖", "rain"),
+    85: ("Pancadas de neve", "󰖘", "󰖘", "cloudy"),
+    86: ("Neve forte", "󰖘", "󰖘", "cloudy"),
+    95: ("Tempestade", "󰙾", "󰙾", "storm"),
+    96: ("Tempestade com granizo", "󰙾", "󰙾", "storm"),
+    99: ("Tempestade severa", "󰙾", "󰙾", "storm"),
+}
+
+SHORT_LABELS: dict[int, str] = {
+    0: "Limpo",
+    1: "Poucas nuvens",
+    2: "Parc. nublado",
+    3: "Nublado",
+    45: "Neblina",
+    48: "Neblina",
+    51: "Garoa",
+    53: "Garoa",
+    55: "Garoa forte",
+    61: "Chuva leve",
+    63: "Chuva",
+    65: "Chuva forte",
+    80: "Pancadas",
+    81: "Pancadas",
+    82: "Chuva forte",
+    95: "Tempestade",
+    96: "Tempestade",
+    99: "Tempestade",
+}
+
+WEEKDAYS_PT = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+
+def decode_wmo(code: int, is_day: bool) -> tuple[str, str, str, str]:
+    label, day_ic, night_ic, cls = WMO_MAP.get(int(code), ("Nublado", "󰖐", "󰖐", "cloudy"))
+    if int(code) == 0 and not is_day:
+        label = "Céu limpo"
+    if cls == "clear":
+        cls = "clear-day" if is_day else "clear-night"
+    icon = day_ic if is_day else night_ic
+    short = SHORT_LABELS.get(int(code), label)
+    if int(code) == 0 and not is_day:
+        short = "Céu limpo"
+    return label, short, icon, cls
+
+
+def fetch_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
+    req = urllib.request.Request(url, headers={"User-Agent": "sky-panel/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def get_coords() -> tuple[float, float, str] | None:
+    for cfg_path in CFG_CANDIDATES:
+        if cfg_path.is_file():
+            try:
+                c = json.loads(cfg_path.read_text(encoding="utf-8"))
+                return float(c["lat"]), float(c["lon"]), str(c.get("city", "Local"))
+            except Exception:
+                continue
+    try:
+        geo = fetch_json("https://ipapi.co/json/", timeout=4.0)
+        region = geo.get("region_code") or geo.get("region") or ""
+        city = str(geo.get("city", "Local"))
+        label = f"{city} - {region}" if region else city
+        return float(geo["latitude"]), float(geo["longitude"]), label
+    except Exception:
+        return None
+
+
+def load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
+    if not CACHE_PATH.is_file():
+        return None
+    try:
+        if not ignore_ttl and (time.time() - CACHE_PATH.stat().st_mtime) >= TTL_SEC:
+            return None
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def save_cache(data: dict[str, Any]) -> None:
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, CACHE_PATH)
+    except Exception:
+        pass
+
+
+def fetch_weather(force: bool = False) -> dict[str, Any] | None:
+    if not force:
+        cached = load_cache(ignore_ttl=False)
+        if cached:
+            return cached
+    try:
+        coords = get_coords()
+        if coords is None:
+            return load_cache(ignore_ttl=True)
+        lat, lon, city = coords
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,cloud_cover"
+            "&hourly=temperature_2m,precipitation_probability,weather_code,is_day"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"
+            "&forecast_hours=8&forecast_days=8&timezone=auto&models=best_match"
+        )
+        raw = fetch_json(url, timeout=8.0)
+        cur = raw["current"]
+        hourly = raw.get("hourly", {})
+        daily = raw.get("daily", {})
+
+        is_day = bool(cur.get("is_day", 1))
+        wcode = int(cur.get("weather_code", 3))
+        status_label, status_short, icon, css_cls = decode_wmo(wcode, is_day)
+        temp = round(float(cur.get("temperature_2m", 0)))
+        feels = round(float(cur.get("apparent_temperature", temp)))
+        humidity = round(float(cur.get("relative_humidity_2m", 0)))
+        wind = round(float(cur.get("wind_speed_10m", 0)))
+        cloud = round(float(cur.get("cloud_cover", 0)))
+        precip_now = float(cur.get("precipitation", 0.0))
+
+        probs = [int(p or 0) for p in (hourly.get("precipitation_probability") or [0])[:4]]
+        rain_prob = max(probs) if probs else 0
+
+        # Próximas 6 horas
+        hours_out = []
+        h_times = hourly.get("time") or []
+        h_temps = hourly.get("temperature_2m") or []
+        h_probs = hourly.get("precipitation_probability") or []
+        h_codes = hourly.get("weather_code") or []
+        h_days = hourly.get("is_day") or []
+        for i in range(min(6, len(h_times))):
+            t_str = str(h_times[i])
+            hhmm = t_str.split("T", 1)[1][:5] if "T" in t_str else t_str
+            hc = int(h_codes[i]) if i < len(h_codes) else wcode
+            hd = bool(h_days[i]) if i < len(h_days) else is_day
+            _hl, _hs, h_icon, _hcls = decode_wmo(hc, hd)
+            hours_out.append({
+                "time": hhmm,
+                "temp": round(float(h_temps[i])) if i < len(h_temps) else temp,
+                "rain_prob": int(h_probs[i] or 0) if i < len(h_probs) else 0,
+                "icon": h_icon,
+            })
+
+        def first(arr: list[Any], fallback: Any = None) -> Any:
+            return arr[0] if isinstance(arr, list) and arr else fallback
+
+        sr = str(first(daily.get("sunrise"), ""))
+        ss = str(first(daily.get("sunset"), ""))
+        sunrise = sr.split("T", 1)[1][:5] if "T" in sr else "—"
+        sunset = ss.split("T", 1)[1][:5] if "T" in ss else "—"
+        t_max = round(float(first(daily.get("temperature_2m_max"), temp)))
+        t_min = round(float(first(daily.get("temperature_2m_min"), temp)))
+        uv_max = round(float(first(daily.get("uv_index_max"), 0)))
+        daily_rain = int(first(daily.get("precipitation_probability_max"), rain_prob) or 0)
+
+        # Próximos 7 dias (pula índice 0 = hoje)
+        daily_out = []
+        d_times = daily.get("time") or []
+        d_codes = daily.get("weather_code") or []
+        d_max = daily.get("temperature_2m_max") or []
+        d_min = daily.get("temperature_2m_min") or []
+        d_rain = daily.get("precipitation_probability_max") or []
+        for i in range(1, min(8, len(d_times))):
+            try:
+                d_obj = dt.date.fromisoformat(str(d_times[i]))
+                weekday = WEEKDAYS_PT[d_obj.weekday()]
+                date_lbl = d_obj.strftime("%d/%m")
+            except ValueError:
+                weekday = str(d_times[i])
+                date_lbl = ""
+            dc = int(d_codes[i]) if i < len(d_codes) else wcode
+            _dl, _ds, d_icon, _dcls = decode_wmo(dc, True)
+            daily_out.append({
+                "weekday": weekday,
+                "date": date_lbl,
+                "icon": d_icon,
+                "status": _dl,
+                "status_short": _ds,
+                "temp_min": round(float(d_min[i])) if i < len(d_min) else t_min,
+                "temp_max": round(float(d_max[i])) if i < len(d_max) else t_max,
+                "rain_prob": int(d_rain[i] or 0) if i < len(d_rain) else 0,
+            })
+
+        data = {
+            "city": city,
+            "temp": temp,
+            "feels_like": feels,
+            "humidity": humidity,
+            "wind_kmh": wind,
+            "cloud_cover": cloud,
+            "precip_mm": precip_now,
+            "rain_prob": rain_prob,
+            "daily_rain_prob": daily_rain,
+            "temp_min": t_min,
+            "temp_max": t_max,
+            "uv_max": uv_max,
+            "sunrise": sunrise,
+            "sunset": sunset,
+            "weather_code": wcode,
+            "is_day": is_day,
+            "status": status_label,
+            "status_short": status_short,
+            "icon": icon,
+            "css_class": css_cls,
+            "hourly": hours_out,
+            "daily": daily_out,
+            "source": "Open-Meteo (ECMWF / ICON / GFS)",
+            "updated_at": dt.datetime.now().strftime("%H:%M"),
+            "elevation_m": round(float(raw.get("elevation", 0))),
+        }
+        save_cache(data)
+        return data
+    except Exception:
+        return load_cache(ignore_ttl=True)
+
+
+def main() -> int:
+    force = os.environ.get("REFRESH") == "1" or "--refresh" in sys.argv[1:]
+    data = fetch_weather(force=force)
+    if not data:
+        print(json.dumps({"text": "󰖐 --°C", "tooltip": "Sem dados de clima", "class": "cloudy"}, ensure_ascii=False))
+        return 0
+
+    rain_badge = f"  󰖗 {data['rain_prob']}%" if (data.get("precip_mm", 0) > 0 or data.get("rain_prob", 0) >= 40) else ""
+    text = f"{data['icon']}  {data['temp']}°C{rain_badge}"
+    tooltip = (
+        f"{data['city']} • {data['status']}\n"
+        f"Temperatura: {data['temp']}°C  (sensação {data['feels_like']}°C)\n"
+        f"Mín / Máx: {data['temp_min']}°C / {data['temp_max']}°C\n"
+        f"Chance de chuva (3h): {data['rain_prob']}%\n"
+        f"Umidade: {data['humidity']}%  •  Vento: {data['wind_kmh']} km/h\n\n"
+        "Clique: abrir painel  •  Direito: atualizar"
+    )
+    print(json.dumps({"text": text, "tooltip": tooltip, "class": data["css_class"]}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
