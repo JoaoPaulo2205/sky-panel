@@ -120,17 +120,25 @@ cd sky-panel
 ./install.sh
 ```
 
-Copie `weather_core.py`, `waybar-weather` e `sky-panel` automaticamente para `~/.local/bin/`, adicione o módulo de [`config/waybar.jsonc`](config/waybar.jsonc) e os estilos de [`config/waybar.css`](config/waybar.css) na sua Waybar e recarregue:
+O `install.sh` detecta a distro/gerenciador de pacotes (`pacman`, `dnf`, `apt`, `zypper`, `xbps-install`, `apk`), valida as dependências obrigatórias (`python3 >= 3.10`, `pycairo`, `PyGObject`, `GTK4`, `Libadwaita`) e opcionais (`gtk4-layer-shell`, `waybar`, Nerd Font), e instala `weather_core.py`, `waybar-weather` e `sky-panel` em `~/.local/bin/`.
+
+Opções úteis:
+- `./install.sh --check` — apenas verifica o ambiente e dependências (sem copiar arquivos).
+- `./install.sh --install-deps` — mostra o comando sugerido da sua distro e pede confirmação antes de instalar.
+- `./install.sh --symlink` — cria symlinks para `bin/` (aí basta `git pull` para atualizar).
+- `./install.sh --no-theme` — não cria `~/.config/sky-panel/theme.css`.
+
+> **Tema dinâmico:** se `~/.local/state/theme/current/bt-ui.css` existir, o `install.sh` **não** cria `~/.config/sky-panel/theme.css` automaticamente para preservar seu tema dinâmico.
+
+Depois adicione o módulo de [`config/waybar.jsonc`](config/waybar.jsonc) e os estilos de [`config/waybar.css`](config/waybar.css) na sua Waybar e recarregue:
 
 ```bash
 pkill -SIGUSR2 waybar
 ```
 
-> **Nota para quem já usa tema dinâmico:** o `install.sh` cria `~/.config/sky-panel/theme.css` (a partir de `theme.example.css`) se o arquivo não existir, e ele tem prioridade sobre `~/.local/state/theme/current/bt-ui.css`. Se preferir continuar usando seu tema dinâmico, apague ou não crie `~/.config/sky-panel/theme.css`.
-
 ### Atualizando (Linux)
 
-Ainda não há auto-atualizador na interface Linux. Para atualizar preservando seu `weather.json` e seu tema atual:
+Ainda não há auto-atualizador na interface Linux. Se instalou com `--symlink`, basta `git pull --ff-only && pkill -SIGRTMIN+8 -x waybar`. Caso contrário, atualize preservando seu `weather.json` e seu tema atual:
 
 ```bash
 cd sky-panel && git pull --ff-only
