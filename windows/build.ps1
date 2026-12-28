@@ -20,6 +20,9 @@ try {
         --windowed `
         --name "sky-panel" `
         --paths "bin" `
+        --hidden-import "pystray._win32" `
+        --hidden-import "webview.platforms.edgechromium" `
+        --hidden-import "clr" `
         --add-data "assets/icons;assets/icons" `
         --add-data "windows/panel.html;windows" `
         "windows/sky_panel_win.py"

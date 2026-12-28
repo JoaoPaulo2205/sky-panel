@@ -48,6 +48,34 @@ def get_update_log_path() -> Path:
     return wcore.get_cache_path().parent / "update.log"
 
 
+def get_startup_log_path() -> Path:
+    return wcore.get_cache_path().parent / "startup.log"
+
+
+def log_startup_error(msg: str, show_dialog: bool = False) -> None:
+    try:
+        lp = get_startup_log_path()
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with lp.open("a", encoding="utf-8") as f:
+            f.write(f"[{stamp}] {msg}\n")
+    except OSError:
+        pass
+    if show_dialog and sys.platform == "win32":
+        try:
+            import ctypes
+
+            short = msg[-700:] if len(msg) > 700 else msg
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"Falha ao iniciar o Sky Panel.\nDetalhes em: {get_startup_log_path()}\n\n{short}",
+                "Sky Panel — Erro",
+                0x10,
+            )
+        except Exception:
+            pass
+
+
 def get_hidden_popen_kwargs(cwd: str | Path) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "cwd": str(cwd),
@@ -272,7 +300,7 @@ class SkyPanelAPI:
 
 
 class SkyPanelController:
-    def __init__(self) -> None:
+    def __init__(self, start_hidden: bool = False) -> None:
         self.icons = load_svgs()
         self.data: dict[str, Any] | None = wcore.load_cache(ignore_ttl=True)
         self.refreshing = self.data is None
@@ -287,7 +315,7 @@ class SkyPanelController:
         self._next_refresh_ts = time.time() + max(0.0, wcore.TTL_SEC - get_cache_age_sec())
         self._stop_event = threading.Event()
         self.update_state: dict[str, Any] | None = None
-        self._show_on_ready = False
+        self._show_on_ready = not start_hidden
         self._consume_just_updated()
 
     def _consume_just_updated(self) -> None:
@@ -794,7 +822,7 @@ class SkyPanelController:
                         getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
                     )
-                subprocess.Popen([py_w, str(repo_dir / "windows" / "sky_panel_win.py")], **launch_kwargs)
+                subprocess.Popen([py_w, str(repo_dir / "windows" / "sky_panel_win.py"), "--hidden"], **launch_kwargs)
                 self._quit_app()
             except Exception as exc:
                 log(f"EXC: {exc!r}")
@@ -894,7 +922,12 @@ class SkyPanelController:
         self.tray = pystray.Icon("sky-panel", init_img, self._tray_tooltip(), menu)
 
         def start_tray() -> None:
-            self.tray.run()
+            try:
+                self.tray.run()
+            except Exception:
+                import traceback
+
+                log_startup_error(f"Tray error:\n{traceback.format_exc()}", show_dialog=False)
 
         webview_storage = wcore.get_cache_path().parent / "webview"
         webview_storage.mkdir(parents=True, exist_ok=True)
@@ -909,7 +942,7 @@ class SkyPanelController:
 
 def main() -> int:
     if "--print-status" in sys.argv[1:]:
-        ctl = SkyPanelController()
+        ctl = SkyPanelController(start_hidden=True)
         print(
             json.dumps(
                 {
@@ -925,7 +958,14 @@ def main() -> int:
             )
         )
         return 0
-    return SkyPanelController().run()
+    start_hidden = "--hidden" in sys.argv[1:] and "--show" not in sys.argv[1:]
+    try:
+        return SkyPanelController(start_hidden=start_hidden).run()
+    except Exception:
+        import traceback
+
+        log_startup_error(f"Fatal startup error:\n{traceback.format_exc()}", show_dialog=True)
+        return 1
 
 
 if __name__ == "__main__":
