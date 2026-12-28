@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""sky-panel-tray — Ícone de clima universal (StatusNotifierItem / D-Bus) para Linux."""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cairo
+import gi
+
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+HOME = Path.home()
+BIN_DIR = Path(os.environ.get("XDG_BIN_HOME", HOME / ".local" / "bin"))
+_HERE = Path(__file__).resolve().parent
+
+
+def _load_module(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def load_weather_mod():
+    for candidate in (_HERE / "weather_core.py", BIN_DIR / "weather_core.py"):
+        if candidate.is_file():
+            return _load_module("weather_core", candidate)
+    raise RuntimeError("weather_core.py não encontrado.")
+
+
+WMOD = load_weather_mod()
+
+SNI_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="WindowId" type="i" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+    <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <method name="ContextMenu">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Activate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="SecondaryActivate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Scroll">
+      <arg name="delta" type="i" direction="in"/>
+      <arg name="orientation" type="s" direction="in"/>
+    </method>
+    <signal name="NewTitle"/>
+    <signal name="NewIcon"/>
+    <signal name="NewToolTip"/>
+    <signal name="NewStatus">
+      <arg name="status" type="s"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+DBUSMENU_XML = """
+<node>
+  <interface name="com.canonical.dbusmenu">
+    <property name="Version" type="u" access="read"/>
+    <property name="TextDirection" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <method name="GetLayout">
+      <arg name="parentId" type="i" direction="in"/>
+      <arg name="recursionDepth" type="i" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="revision" type="u" direction="out"/>
+      <arg name="layout" type="(ia{sv}av)" direction="out"/>
+    </method>
+    <method name="GetGroupProperties">
+      <arg name="ids" type="ai" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="properties" type="a(ia{sv})" direction="out"/>
+    </method>
+    <method name="GetProperty">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="value" type="v" direction="out"/>
+    </method>
+    <method name="Event">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="eventId" type="s" direction="in"/>
+      <arg name="data" type="v" direction="in"/>
+      <arg name="timestamp" type="u" direction="in"/>
+    </method>
+    <method name="AboutToShow">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="needUpdate" type="b" direction="out"/>
+    </method>
+    <signal name="LayoutUpdated">
+      <arg name="revision" type="u"/>
+      <arg name="parent" type="i"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+BG_COLORS = {
+    "clear-day": (217 / 255.0, 150 / 255.0, 47 / 255.0),
+    "clear-night": (76 / 255.0, 110 / 255.0, 185 / 255.0),
+    "rain": (59 / 255.0, 130 / 255.0, 246 / 255.0),
+    "storm": (220 / 255.0, 68 / 255.0, 70 / 255.0),
+    "cloudy": (71 / 255.0, 85 / 255.0, 105 / 255.0),
+}
+
+MENU_OPEN = 1
+MENU_REFRESH = 2
+MENU_CONFIG = 3
+MENU_SEP = 4
+MENU_QUIT = 5
+
+
+def _rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
+    pi = 3.141592653589793
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, pi / 2)
+    cr.arc(x + r, y + h - r, r, pi / 2, pi)
+    cr.arc(x + r, y + r, r, pi, 3 * pi / 2)
+    cr.close_path()
+
+
+def render_badge_argb32(temp: int | None, css_class: str, size: int = 64) -> bytes:
+    """Renderiza badge colorido com temperatura em ARGB32 big-endian (formato StatusNotifierItem)."""
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surface)
+    cr.set_operator(cairo.OPERATOR_CLEAR)
+    cr.paint()
+    cr.set_operator(cairo.OPERATOR_OVER)
+
+    r, g, b = BG_COLORS.get(css_class, BG_COLORS["cloudy"])
+    _rounded_rect(cr, 2, 2, size - 4, size - 4, 16)
+    cr.set_source_rgba(r, g, b, 1.0)
+    cr.fill()
+
+    label = f"{temp}°" if temp is not None else "--"
+    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    font_size = 28.0 if len(label) <= 3 else 23.0
+    cr.set_font_size(font_size)
+    ext = cr.text_extents(label)
+    tx = (size - ext.width) / 2.0 - ext.x_bearing
+    ty = (size - ext.height) / 2.0 - ext.y_bearing
+    cr.move_to(tx, ty)
+    cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+    cr.show_text(label)
+    surface.flush()
+
+    # Cairo native FORMAT_ARGB32 em little-endian está em [B, G, R, A] -> SNI exige [A, R, G, B]
+    raw = bytes(surface.get_data())
+    out = bytearray(len(raw))
+    if sys.byteorder == "little":
+        out[0::4] = raw[3::4]
+        out[1::4] = raw[2::4]
+        out[2::4] = raw[1::4]
+        out[3::4] = raw[0::4]
+    else:
+        out[:] = raw
+    return bytes(out)
+
+
+def get_cache_age_sec() -> float:
+    cp = WMOD.get_cache_path()
+    if not cp.is_file():
+        return float(WMOD.TTL_SEC)
+    try:
+        return max(0.0, time.time() - cp.stat().st_mtime)
+    except OSError:
+        return float(WMOD.TTL_SEC)
+
+
+def format_next_refresh(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def resolve_sky_panel_bin() -> str:
+    for candidate in (_HERE / "sky-panel", BIN_DIR / "sky-panel"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return shutil.which("sky-panel") or "sky-panel"
+
+
+class SkyPanelTray:
+    def __init__(self) -> None:
+        self.data: dict[str, Any] | None = WMOD.load_cache(ignore_ttl=True)
+        self._next_refresh_ts = time.time() + max(0.0, float(WMOD.TTL_SEC) - get_cache_age_sec())
+        self._stop_event = threading.Event()
+        self._loop = GLib.MainLoop()
+        self._bus_name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+        self._conn: Gio.DBusConnection | None = None
+        self._owner_id = 0
+        self._watch_id = 0
+        self._reg_ids: list[int] = []
+        self._sni_info = Gio.DBusNodeInfo.new_for_xml(SNI_XML)
+        self._menu_info = Gio.DBusNodeInfo.new_for_xml(DBUSMENU_XML)
+        self._pixmap_size = 64
+        self._pixmap_bytes = self._build_pixmap()
+        self._menu_rev = 1
+
+    def _build_pixmap(self) -> bytes:
+        d = self.data
+        temp = int(d["temp"]) if d and "temp" in d else None
+        cls = str(d.get("css_class", "cloudy")) if d else "cloudy"
+        return render_badge_argb32(temp, cls, self._pixmap_size)
+
+    def _tooltip_parts(self) -> tuple[str, str]:
+        d = self.data
+        nxt = format_next_refresh(self._next_refresh_ts)
+        if not d:
+            return "Sky Panel", f"Sem dados de clima • Próx. {nxt}"
+        title = f"{d.get('city', 'Local')} • {d.get('temp', '--')}°C"
+        body = (
+            f"{d.get('status', '—')} (sensação {d.get('feels_like', '—')}°C)\n"
+            f"Mín {d.get('temp_min', '—')}°C / Máx {d.get('temp_max', '—')}°C • Chuva {d.get('rain_prob', 0)}%\n"
+            f"Atualizado {d.get('updated_at', '—')} • Próx. {nxt}"
+        )
+        return title, body
+
+    def _menu_item_props(self, item_id: int) -> dict[str, GLib.Variant]:
+        if item_id == MENU_OPEN:
+            return {"label": GLib.Variant("s", "Abrir painel"), "enabled": GLib.Variant("b", True)}
+        if item_id == MENU_REFRESH:
+            return {"label": GLib.Variant("s", "Atualizar agora"), "enabled": GLib.Variant("b", True)}
+        if item_id == MENU_CONFIG:
+            return {"label": GLib.Variant("s", "Abrir pasta de configuração"), "enabled": GLib.Variant("b", True)}
+        if item_id == MENU_SEP:
+            return {"type": GLib.Variant("s", "separator")}
+        if item_id == MENU_QUIT:
+            return {"label": GLib.Variant("s", "Sair"), "enabled": GLib.Variant("b", True)}
+        return {}
+
+    def _open_panel(self) -> None:
+        cmd = resolve_sky_panel_bin()
+        subprocess.Popen([cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def _open_config(self) -> None:
+        cfg_dir = WMOD.get_config_dir()
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", str(cfg_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _do_refresh(self, force: bool = True) -> None:
+        fresh = WMOD.fetch_weather(force=force)
+        if fresh:
+            self.data = fresh
+            if shutil.which("pkill"):
+                subprocess.run(
+                    ["pkill", "-SIGRTMIN+8", "-x", "waybar"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        self._next_refresh_ts = time.time() + float(WMOD.TTL_SEC)
+        self._pixmap_bytes = self._build_pixmap()
+        GLib.idle_add(self._emit_updates)
+
+    def _emit_updates(self) -> bool:
+        if self._conn is not None:
+            for sig in ("NewIcon", "NewToolTip", "NewTitle"):
+                try:
+                    self._conn.emit_signal(
+                        None,
+                        "/StatusNotifierItem",
+                        "org.kde.StatusNotifierItem",
+                        sig,
+                        None,
+                    )
+                except Exception:
+                    pass
+        return False
+
+    def _auto_loop(self) -> None:
+        if get_cache_age_sec() >= WMOD.TTL_SEC:
+            self._do_refresh(force=True)
+        while not self._stop_event.wait(30):
+            if get_cache_age_sec() >= WMOD.TTL_SEC:
+                self._do_refresh(force=True)
+
+    def _quit(self) -> None:
+        self._stop_event.set()
+        if self._watch_id:
+            Gio.bus_unwatch_name(self._watch_id)
+            self._watch_id = 0
+        if self._conn is not None:
+            for rid in self._reg_ids:
+                try:
+                    self._conn.unregister_object(rid)
+                except Exception:
+                    pass
+            self._reg_ids.clear()
+        if self._owner_id:
+            Gio.bus_unown_name(self._owner_id)
+            self._owner_id = 0
+        self._loop.quit()
+
+    def _on_sni_get_prop(self, _conn, _sender, _path, _iface, prop_name: str):
+        title, body = self._tooltip_parts()
+        if prop_name == "Category":
+            return GLib.Variant("s", "ApplicationStatus")
+        if prop_name == "Id":
+            return GLib.Variant("s", "sky-panel")
+        if prop_name == "Title":
+            return GLib.Variant("s", title)
+        if prop_name == "Status":
+            return GLib.Variant("s", "Active")
+        if prop_name == "WindowId":
+            return GLib.Variant("i", 0)
+        if prop_name == "IconName":
+            return GLib.Variant("s", "")
+        if prop_name == "IconPixmap":
+            return GLib.Variant("a(iiay)", [(self._pixmap_size, self._pixmap_size, self._pixmap_bytes)])
+        if prop_name == "ToolTip":
+            return GLib.Variant("(sa(iiay)ss)", ("", [], title, body))
+        if prop_name == "Menu":
+            return GLib.Variant("o", "/MenuBar")
+        if prop_name == "ItemIsMenu":
+            return GLib.Variant("b", False)
+        return None
+
+    def _on_sni_call(self, _conn, _sender, _path, _iface, method_name: str, _params, invocation) -> None:
+        if method_name in ("Activate", "SecondaryActivate"):
+            self._open_panel()
+        invocation.return_value(None)
+
+    def _on_menu_get_prop(self, _conn, _sender, _path, _iface, prop_name: str):
+        if prop_name == "Version":
+            return GLib.Variant("u", 3)
+        if prop_name == "TextDirection":
+            return GLib.Variant("s", "ltr")
+        if prop_name == "Status":
+            return GLib.Variant("s", "normal")
+        return None
+
+    def _on_menu_call(self, _conn, _sender, _path, _iface, method_name: str, params, invocation) -> None:
+        if method_name == "GetLayout":
+            children = [
+                GLib.Variant("(ia{sv}av)", (item_id, self._menu_item_props(item_id), []))
+                for item_id in (MENU_OPEN, MENU_REFRESH, MENU_CONFIG, MENU_SEP, MENU_QUIT)
+            ]
+            root = (0, {"children-display": GLib.Variant("s", "submenu")}, children)
+            invocation.return_value(GLib.Variant("(u(ia{sv}av))", (self._menu_rev, root)))
+            return
+        if method_name == "GetGroupProperties":
+            ids, _prop_names = params.unpack()
+            out = [(i, self._menu_item_props(i)) for i in ids if i > 0]
+            invocation.return_value(GLib.Variant("(a(ia{sv}))", (out,)))
+            return
+        if method_name == "GetProperty":
+            item_id, prop_name = params.unpack()
+            val = self._menu_item_props(item_id).get(prop_name, GLib.Variant("s", ""))
+            invocation.return_value(GLib.Variant("(v)", (val,)))
+            return
+        if method_name == "Event":
+            item_id, event_id, _data, _ts = params.unpack()
+            if event_id == "clicked":
+                if item_id == MENU_OPEN:
+                    self._open_panel()
+                elif item_id == MENU_REFRESH:
+                    threading.Thread(target=self._do_refresh, kwargs={"force": True}, daemon=True).start()
+                elif item_id == MENU_CONFIG:
+                    self._open_config()
+                elif item_id == MENU_QUIT:
+                    GLib.idle_add(lambda: (self._quit(), False)[-1])
+            invocation.return_value(None)
+            return
+        if method_name == "AboutToShow":
+            invocation.return_value(GLib.Variant("(b)", (False,)))
+            return
+        invocation.return_value(None)
+
+    def _register_with_watcher(self) -> None:
+        if self._conn is None:
+            return
+        try:
+            self._conn.call(
+                "org.kde.StatusNotifierWatcher",
+                "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher",
+                "RegisterStatusNotifierItem",
+                GLib.Variant("(s)", (self._bus_name,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+                None,
+                None,
+            )
+        except Exception:
+            pass
+
+    def _on_bus_acquired(self, conn: Gio.DBusConnection, _name: str) -> None:
+        self._conn = conn
+        sni_id = conn.register_object(
+            "/StatusNotifierItem",
+            self._sni_info.interfaces[0],
+            self._on_sni_call,
+            self._on_sni_get_prop,
+            None,
+        )
+        menu_id = conn.register_object(
+            "/MenuBar",
+            self._menu_info.interfaces[0],
+            self._on_menu_call,
+            self._on_menu_get_prop,
+            None,
+        )
+        self._reg_ids = [sni_id, menu_id]
+        self._watch_id = Gio.bus_watch_name_on_connection(
+            conn,
+            "org.kde.StatusNotifierWatcher",
+            Gio.BusNameWatcherFlags.NONE,
+            lambda *_a: self._register_with_watcher(),
+            None,
+        )
+
+    def run(self) -> int:
+        self._owner_id = Gio.bus_own_name(
+            Gio.BusType.SESSION,
+            self._bus_name,
+            Gio.BusNameOwnerFlags.NONE,
+            self._on_bus_acquired,
+            None,
+            None,
+        )
+        threading.Thread(target=self._auto_loop, daemon=True).start()
+        try:
+            self._loop.run()
+        except KeyboardInterrupt:
+            self._quit()
+        return 0
+
+
+def main() -> int:
+    if "--print-status" in sys.argv[1:]:
+        tray = SkyPanelTray()
+        title, body = tray._tooltip_parts()
+        print(
+            json.dumps(
+                {
+                    "bus_name": tray._bus_name,
+                    "panel_bin": resolve_sky_panel_bin(),
+                    "has_data": tray.data is not None,
+                    "pixmap_bytes": len(tray._pixmap_bytes),
+                    "title": title,
+                    "tooltip_preview": body.splitlines()[0] if body else "",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    return SkyPanelTray().run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

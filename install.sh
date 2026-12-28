@@ -4,8 +4,10 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 CFG_DIR="$CONFIG_HOME/sky-panel"
+ICONS_DST="$DATA_HOME/sky-panel/icons"
 DYNAMIC_THEME="$STATE_HOME/theme/current/bt-ui.css"
 
 USE_SYMLINK=0
@@ -144,7 +146,7 @@ PY
         local families
         families="$(fc-list : family 2>/dev/null || true)"
         if [[ "${families,,}" != *nerd* ]]; then
-            WARNINGS+=("Nenhuma Nerd Font detectada: ícones no painel/Waybar podem aparecer como quadrados até instalar ex.: JetBrainsMono Nerd Font.")
+            WARNINGS+=("Nenhuma Nerd Font detectada: o painel sky-panel usa SVGs próprios, mas o texto da Waybar (waybar-weather) precisa de uma Nerd Font.")
         fi
     fi
 }
@@ -207,17 +209,24 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-mkdir -p "$BIN_DIR" "$CFG_DIR"
+mkdir -p "$BIN_DIR" "$CFG_DIR" "$(dirname "$ICONS_DST")"
 
 if [ "$USE_SYMLINK" -eq 1 ]; then
     ln -sfn "$REPO_DIR/bin/weather_core.py" "$BIN_DIR/weather_core.py"
     ln -sfn "$REPO_DIR/bin/waybar-weather" "$BIN_DIR/waybar-weather"
     ln -sfn "$REPO_DIR/bin/sky-panel" "$BIN_DIR/sky-panel"
-    MODE_LBL="symlinks apontando para $REPO_DIR/bin"
+    ln -sfn "$REPO_DIR/bin/sky-panel-tray" "$BIN_DIR/sky-panel-tray"
+    rm -rf "$ICONS_DST"
+    ln -sfn "$REPO_DIR/assets/icons" "$ICONS_DST"
+    MODE_LBL="symlinks apontando para $REPO_DIR"
 else
     install -m 644 "$REPO_DIR/bin/weather_core.py" "$BIN_DIR/weather_core.py"
     install -m 755 "$REPO_DIR/bin/waybar-weather" "$BIN_DIR/waybar-weather"
     install -m 755 "$REPO_DIR/bin/sky-panel" "$BIN_DIR/sky-panel"
+    install -m 755 "$REPO_DIR/bin/sky-panel-tray" "$BIN_DIR/sky-panel-tray"
+    rm -rf "$ICONS_DST"
+    mkdir -p "$ICONS_DST"
+    install -m 644 "$REPO_DIR/assets/icons/"*.svg "$ICONS_DST/"
     MODE_LBL="cópias"
 fi
 
@@ -242,6 +251,8 @@ echo "Instalado em $BIN_DIR ($MODE_LBL):"
 echo "  - $BIN_DIR/weather_core.py"
 echo "  - $BIN_DIR/waybar-weather"
 echo "  - $BIN_DIR/sky-panel"
+echo "  - $BIN_DIR/sky-panel-tray"
+echo "  - $ICONS_DST (19 SVGs)"
 echo
 if [ "${#MISSING_REQUIRED[@]}" -gt 0 ]; then
     echo "Atenção: instale as dependências obrigatórias listadas acima antes de abrir o sky-panel."

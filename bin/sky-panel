@@ -47,6 +47,7 @@ if LAYER_SHELL_LOADED:
 APP_ID = "io.github.joaopaulo2205.skypanel"
 HOME = Path.home()
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local" / "share"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state"))
 BIN_DIR = Path(os.environ.get("XDG_BIN_HOME", HOME / ".local" / "bin"))
 
@@ -54,6 +55,29 @@ THEME_CSS_CANDIDATES = (
     CONFIG_HOME / "sky-panel" / "theme.css",
     STATE_DIR / "theme" / "current" / "bt-ui.css",
 )
+
+ICONS_DIR_CANDIDATES = (
+    Path(__file__).resolve().parent.parent / "assets" / "icons",
+    DATA_HOME / "sky-panel" / "icons",
+)
+
+Rsvg = None
+try:
+    gi.require_version("Rsvg", "2.0")
+    from gi.repository import Rsvg as _Rsvg
+
+    Rsvg = _Rsvg
+except (ValueError, ImportError):
+    Rsvg = None
+
+GdkPixbuf = None
+try:
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf as _GdkPixbuf
+
+    GdkPixbuf = _GdkPixbuf
+except (ValueError, ImportError):
+    GdkPixbuf = None
 
 DEFAULT_THEME_CSS = """
 @define-color bt_bg #1E1E2E;
@@ -120,8 +144,91 @@ def format_next_refresh(next_ts: float) -> str:
     return dt.datetime.fromtimestamp(next_ts).strftime("%H:%M")
 
 
-def make_pin_icon(size: int = 15) -> Gtk.DrawingArea:
-    """Desenha um pinpoint minimalista (gota sólida com furo central) na cor atual do tema."""
+_SVG_CACHE: dict[str, str | None] = {}
+
+
+def _load_svg_text(key: str) -> str | None:
+    if key in _SVG_CACHE:
+        return _SVG_CACHE[key]
+    for icons_dir in ICONS_DIR_CANDIDATES:
+        svg_path = icons_dir / f"{key}.svg"
+        if svg_path.is_file():
+            try:
+                txt = svg_path.read_text(encoding="utf-8").strip()
+                _SVG_CACHE[key] = txt
+                return txt
+            except OSError:
+                continue
+    _SVG_CACHE[key] = None
+    return None
+
+
+def _color_hex(rgba: Gdk.RGBA) -> str:
+    r = max(0, min(255, round(rgba.red * 255)))
+    g = max(0, min(255, round(rgba.green * 255)))
+    b = max(0, min(255, round(rgba.blue * 255)))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def make_svg_icon(key: str, size: int = 18, fallback_glyph: str = "󰖐", css_cls: str = "") -> Gtk.Widget:
+    """Renderiza ícone SVG de assets/icons herdando a cor atual do tema CSS (fallback para glyph)."""
+    svg_text = _load_svg_text(key) or _load_svg_text("cloudy")
+    if svg_text is None or (Rsvg is None and GdkPixbuf is None):
+        lbl = Gtk.Label(label=fallback_glyph)
+        if css_cls:
+            lbl.add_css_class(css_cls)
+        return lbl
+
+    area = Gtk.DrawingArea()
+    area.set_content_width(size)
+    area.set_content_height(size)
+    area.set_halign(Gtk.Align.CENTER)
+    area.set_valign(Gtk.Align.CENTER)
+    if css_cls:
+        area.add_css_class(css_cls)
+
+    def draw(_area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        rgba = area.get_color()
+        colored = svg_text.replace("currentColor", _color_hex(rgba)).encode("utf-8")
+        if rgba.alpha < 0.999:
+            cr.push_group()
+        rendered = False
+        if Rsvg is not None:
+            try:
+                handle = Rsvg.Handle.new_from_data(colored)
+                vp = Rsvg.Rectangle()
+                vp.x = 0.0
+                vp.y = 0.0
+                vp.width = float(w)
+                vp.height = float(h)
+                handle.render_document(cr, vp)
+                rendered = True
+            except Exception:
+                rendered = False
+        if not rendered and GdkPixbuf is not None:
+            try:
+                loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+                loader.set_size(max(1, int(w)), max(1, int(h)))
+                loader.write(colored)
+                loader.close()
+                pb = loader.get_pixbuf()
+                if pb is not None:
+                    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                    cr.paint()
+            except Exception:
+                pass
+        if rgba.alpha < 0.999:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(rgba.alpha)
+
+    area.set_draw_func(draw)
+    return area
+
+
+def make_pin_icon(size: int = 15) -> Gtk.Widget:
+    """Ícone pinpoint de assets/icons/pin.svg (fallback Cairo caso SVG esteja ausente)."""
+    if _load_svg_text("pin") is not None and (Rsvg is not None or GdkPixbuf is not None):
+        return make_svg_icon("pin", size=size, fallback_glyph="󰍎")
     area = Gtk.DrawingArea()
     area.set_content_width(size)
     area.set_content_height(size)
@@ -137,8 +244,6 @@ def make_pin_icon(size: int = 15) -> Gtk.DrawingArea:
         cr.set_fill_rule(cairo.FillRule.EVEN_ODD)
         cr.translate(ox, oy)
         cr.scale(s, s)
-
-        # Contorno externo do pin (equivalente ao assets/icons/pin.svg)
         cr.move_to(12.0, 2.0)
         cr.curve_to(7.86, 2.0, 4.5, 5.36, 4.5, 9.5)
         cr.curve_to(4.5, 14.9, 10.65, 20.8, 11.45, 21.55)
@@ -146,8 +251,6 @@ def make_pin_icon(size: int = 15) -> Gtk.DrawingArea:
         cr.curve_to(13.35, 20.8, 19.5, 14.9, 19.5, 9.5)
         cr.curve_to(19.5, 5.36, 16.14, 2.0, 12.0, 2.0)
         cr.close_path()
-
-        # Furo circular interno
         cr.new_sub_path()
         cr.arc(12.0, 9.5, 3.25, 0.0, 2.0 * math.pi)
         cr.close_path()
@@ -171,18 +274,16 @@ def make_skel_block(width: int = -1, height: int = 12, pill: bool = False) -> Gt
     return b
 
 
-def make_stat_tile(icon: str, value: str, label: str, icon_cls: str = "") -> Gtk.Box:
+def make_stat_tile(icon_key: str, value: str, label: str, icon_cls: str = "", fallback_glyph: str = "󰖐") -> Gtk.Box:
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     card.add_css_class("sky-stat")
     card.set_hexpand(True)
 
-    top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     top.set_halign(Gtk.Align.CENTER)
-    ic = Gtk.Label(label=icon)
-    ic.add_css_class("sky-stat-icon")
+    ic = make_svg_icon(icon_key, size=20, fallback_glyph=fallback_glyph, css_cls="sky-stat-icon")
     if icon_cls:
         ic.add_css_class(icon_cls)
-    ic.set_margin_end(3)
     val = Gtk.Label(label=value)
     val.add_css_class("sky-stat-val")
     val.set_ellipsize(3)
@@ -196,19 +297,17 @@ def make_stat_tile(icon: str, value: str, label: str, icon_cls: str = "") -> Gtk
     return card
 
 
-def make_meta_chip(icon: str, text: str, tooltip: str = "") -> Gtk.Box:
+def make_meta_chip(icon_key: str, text: str, tooltip: str = "", fallback_glyph: str = "󰖐") -> Gtk.Box:
     chip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     chip.add_css_class("sky-chip")
     chip.set_hexpand(True)
     chip.set_halign(Gtk.Align.FILL)
     if tooltip:
         chip.set_tooltip_text(tooltip)
-    inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+    inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     inner.set_halign(Gtk.Align.CENTER)
     inner.set_hexpand(True)
-    ic = Gtk.Label(label=icon)
-    ic.add_css_class("sky-chip-icon")
-    ic.set_margin_end(2)
+    ic = make_svg_icon(icon_key, size=14, fallback_glyph=fallback_glyph, css_cls="sky-chip-icon")
     tx = Gtk.Label(label=text)
     tx.add_css_class("sky-chip-txt")
     inner.append(ic)
@@ -359,8 +458,10 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             min-height: 30px;
             box-shadow: none;
         }}
-        .sky-search-entry:focus {{
+        .sky-search-entry:focus,
+        .sky-search-entry:focus-within {{
             border-color: @bt_accent;
+            outline: none;
         }}
         .sky-pin-btn {{
             background: @bt_surface;
@@ -956,7 +1057,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         else:
             self._refresh_btn.remove_css_class("spinning")
             self._refresh_btn.set_sensitive(True)
-            self._refresh_btn.set_label("󰑐")
+            self._refresh_btn.set_child(make_svg_icon("refresh", size=15, fallback_glyph="󰑐"))
 
     def _render_skeleton(self) -> None:
         self._clear(self._hdr_left)
@@ -1042,8 +1143,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         d = self.data
         self._clear(self._hdr_left)
         if not d:
-            hic = Gtk.Label(label="󰖐")
-            hic.add_css_class("sky-header-icon")
+            hic = make_svg_icon("cloudy", size=28, fallback_glyph="󰖐", css_cls="sky-header-icon")
             tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             tbox.set_hexpand(True)
             city_btn = Gtk.Button(label="Sem dados de clima")
@@ -1071,8 +1171,12 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             return
 
         # Header: ícone + cidade clicável (abre busca) + subtexto
-        hic = Gtk.Label(label=str(d.get("icon", "󰖐")))
-        hic.add_css_class("sky-header-icon")
+        hic = make_svg_icon(
+            str(d.get("icon_key", "cloudy")),
+            size=28,
+            fallback_glyph=str(d.get("icon", "󰖐")),
+            css_cls="sky-header-icon",
+        )
         hic.add_css_class(str(d.get("css_class", "cloudy")))
         hic.set_valign(Gtk.Align.CENTER)
 
@@ -1110,26 +1214,27 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             if cls_cond == "clear-day"
             else ("rain" if cls_cond in ("rain", "clear-night") else ("storm" if cls_cond == "storm" else ""))
         )
-        grid.append(make_stat_tile("󰔏", f"{d.get('temp', '—')}°C", "Temperatura", "warm" if int(d.get("temp", 25)) >= 28 else ""))
+        grid.append(make_stat_tile("thermo", f"{d.get('temp', '—')}°C", "Temperatura", "warm" if int(d.get("temp", 25)) >= 28 else "", "󰔏"))
         grid.append(
             make_stat_tile(
-                "󰈸" if int(d.get("feels_like", 0)) >= 28 else "󰔏",
+                "flame" if int(d.get("feels_like", 0)) >= 28 else "thermo",
                 f"{d.get('feels_like', '—')}°C",
                 "Sensação térmica",
                 "warm" if int(d.get("feels_like", 25)) >= 28 else "",
+                "󰈸" if int(d.get("feels_like", 0)) >= 28 else "󰔏",
             )
         )
-        grid.append(make_stat_tile(str(d.get("icon", "󰖐")), str(d.get("status_short", d.get("status", "—"))), "Situação", cond_ic_cls))
-        grid.append(make_stat_tile("󰖗", f"{d.get('rain_prob', 0)}%", "Chance de chuva", "rain"))
+        grid.append(make_stat_tile(str(d.get("icon_key", "cloudy")), str(d.get("status_short", d.get("status", "—"))), "Situação", cond_ic_cls, str(d.get("icon", "󰖐"))))
+        grid.append(make_stat_tile("droplet", f"{d.get('rain_prob', 0)}%", "Chance de chuva", "rain", "󰖗"))
         body.append(grid)
 
         # Linha compacta de métricas extras
         meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         meta_row.set_homogeneous(True)
-        meta_row.append(make_meta_chip("󰖎", f"{d.get('humidity', '—')}%", "Umidade relativa"))
-        meta_row.append(make_meta_chip("󰖝", f"{d.get('wind_kmh', '—')} km/h", "Velocidade do vento"))
-        meta_row.append(make_meta_chip("󰖙", f"UV {d.get('uv_max', '—')}", "Índice UV máximo do dia"))
-        meta_row.append(make_meta_chip("󰖜", f"{d.get('sunrise', '—')} • {d.get('sunset', '—')}", "Nascer e pôr do sol"))
+        meta_row.append(make_meta_chip("droplet", f"{d.get('humidity', '—')}%", "Umidade relativa", "󰖎"))
+        meta_row.append(make_meta_chip("wind", f"{d.get('wind_kmh', '—')} km/h", "Velocidade do vento", "󰖝"))
+        meta_row.append(make_meta_chip("sun-uv", f"UV {d.get('uv_max', '—')}", "Índice UV máximo do dia", "󰖙"))
+        meta_row.append(make_meta_chip("sunrise", f"{d.get('sunrise', '—')} • {d.get('sunset', '—')}", "Nascer e pôr do sol", "󰖜"))
         body.append(meta_row)
 
         hourly = d.get("hourly") or []
@@ -1170,8 +1275,12 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
                 hb.add_css_class("sky-hour")
                 t = Gtk.Label(label=str(item.get("time", "")))
                 t.add_css_class("sky-hour-t")
-                ic = Gtk.Label(label=str(item.get("icon", "󰖐")))
-                ic.add_css_class("sky-hour-ic")
+                ic = make_svg_icon(
+                    str(item.get("icon_key", "cloudy")),
+                    size=18,
+                    fallback_glyph=str(item.get("icon", "󰖐")),
+                    css_cls="sky-hour-ic",
+                )
                 tp = Gtk.Label(label=f"{item.get('temp', '—')}°")
                 tp.add_css_class("sky-hour-temp")
                 hb.append(t)
@@ -1179,9 +1288,14 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
                 hb.append(tp)
                 rp = int(item.get("rain_prob", 0))
                 if rp >= 15:
-                    rl = Gtk.Label(label=f"󰖗 {rp}%")
+                    rain_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+                    rain_row.set_halign(Gtk.Align.CENTER)
+                    rain_ic = make_svg_icon("droplet", size=10, fallback_glyph="󰖗", css_cls="sky-hour-rain")
+                    rl = Gtk.Label(label=f"{rp}%")
                     rl.add_css_class("sky-hour-rain")
-                    hb.append(rl)
+                    rain_row.append(rain_ic)
+                    rain_row.append(rl)
+                    hb.append(rain_row)
                 hrow.append(hb)
             body.append(hrow)
 
@@ -1236,8 +1350,12 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
 
                 cbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 cbox.set_hexpand(True)
-                dic = Gtk.Label(label=str(day.get("icon", "󰖐")))
-                dic.add_css_class("sky-day-icon")
+                dic = make_svg_icon(
+                    str(day.get("icon_key", "cloudy")),
+                    size=18,
+                    fallback_glyph=str(day.get("icon", "󰖐")),
+                    css_cls="sky-day-icon",
+                )
                 dic.set_size_request(24, -1)
                 dstatus_short = str(day.get("status_short") or day.get("status") or "")
                 dstatus_full = str(day.get("status") or dstatus_short)
@@ -1250,9 +1368,14 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
                 cbox.append(ds_lbl)
 
                 rain_p = int(day.get("rain_prob", 0))
-                r_lbl = Gtk.Label(label=f"󰖗  {rain_p}%", xalign=0.5)
+                r_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                r_box.set_halign(Gtk.Align.CENTER)
+                r_box.set_size_request(98, -1)
+                r_ic = make_svg_icon("droplet", size=11, fallback_glyph="󰖗", css_cls="sky-day-rain")
+                r_lbl = Gtk.Label(label=f"{rain_p}%", xalign=0.5)
                 r_lbl.add_css_class("sky-day-rain")
-                r_lbl.set_size_request(98, -1)
+                r_box.append(r_ic)
+                r_box.append(r_lbl)
 
                 tbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 tbox.set_size_request(96, -1)
@@ -1266,7 +1389,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
 
                 row.append(wbox)
                 row.append(cbox)
-                row.append(r_lbl)
+                row.append(r_box)
                 row.append(tbox)
                 dlist.append(row)
             body.append(dlist)

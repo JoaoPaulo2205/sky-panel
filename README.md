@@ -36,7 +36,7 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
 | Plataforma | Status | Detalhes |
 | --- | --- | --- |
 | **Linux (Wayland + Waybar)** | Pronto | `waybar-weather` + `sky-panel` (GTK4 + `gtk4-layer-shell`) |
-| **Linux (outros compositores / X11)** | Parcial | Sem `libgtk4-layer-shell`, abre como janela flutuante comum |
+| **Linux (outros compositores / X11 / DEs)** | Pronto (tray universal) | `sky-panel-tray` (`StatusNotifierItem`/D-Bus) + `sky-panel` com os 19 SVGs próprios (sem exigir Waybar nem Nerd Font) |
 | **Windows 10 / 11** | Pronto | `pystray` na bandeja + painel WebView2 (`pywebview`), SVGs próprios, tema claro/escuro automático e auto-atualização integrada |
 
 ---
@@ -51,7 +51,8 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
   - 4 cards principais: Temperatura, Sensação térmica, Situação e Chance de chuva.
   - Chips compactos: Umidade, Vento, Índice UV máximo e Nascer/Pôr do sol.
   - Previsão das **próximas 6 horas** e **próximos 7 dias** expansível/recolhível dentro de área rolável.
-- **Linux (Waybar):** ícones WMO Nerd Font dinâmicos dia/noite, tooltip detalhado, tema CSS dinâmico (`@bt_*`), busca de cidade com debounce (`500ms`), botão pinpoint (IP), navegação por teclado (`↑`/`↓`/`Tab`/`Enter`), skeleton loading e previsão de próxima atualização no rodapé.
+- **Linux (Waybar):** ícones WMO Nerd Font dinâmicos dia/noite na barra (`waybar-weather`) e tooltip detalhado.
+- **Linux (painel + bandeja universal):** **19 ícones SVG próprios** no painel GTK4 (sem exigir Nerd Font), tema CSS dinâmico (`@bt_*`), busca de cidade com debounce (`500ms`), botão pinpoint (IP), navegação por teclado (`↑`/`↓`/`Tab`/`Enter`), skeleton loading, previsão de próxima atualização no rodapé e **`sky-panel-tray`** (D-Bus `StatusNotifierItem` com badge de temperatura) para KDE Plasma, XFCE, Cinnamon, Polybar e GNOME (extensão AppIndicator).
 - **Windows:** **19 ícones SVG próprios** em `assets/icons/` (sem exigir Nerd Font), badge de temperatura na bandeja do sistema, tema claro/escuro automático do Windows (`AppsUseLightTheme`), busca de cidade com debounce (`500ms`), botão pinpoint, navegação por teclado, skeleton loading e auto-atualização com tela animada.
 
 ---
@@ -66,7 +67,8 @@ sky-panel/
 ├── bin/
 │   ├── weather_core.py       # Núcleo multiplataforma (Open-Meteo, WMO, cache, geocoding)
 │   ├── waybar-weather        # Adaptador JSON para Waybar (Linux)
-│   └── sky-panel             # Painel flutuante GTK4 + gtk4-layer-shell (Linux)
+│   ├── sky-panel             # Painel flutuante GTK4 + SVGs + gtk4-layer-shell opcional (Linux)
+│   └── sky-panel-tray        # Ícone de bandeja universal StatusNotifierItem/D-Bus (Linux)
 ├── windows/
 │   ├── sky_panel_win.py      # Bandeja pystray + painel WebView2 (Windows 10/11)
 │   ├── panel.html            # Interface HTML/CSS/JS sem dependências externas
@@ -136,6 +138,18 @@ Depois adicione o módulo de [`config/waybar.jsonc`](config/waybar.jsonc) e os e
 pkill -SIGUSR2 waybar
 ```
 
+### Usando fora da Waybar (KDE, XFCE, Cinnamon, GNOME, Polybar...)
+
+O `sky-panel-tray` cria um ícone com a temperatura na bandeja via D-Bus (`StatusNotifierItem`, sem precisar de `AppIndicator3`/`GTK3` ou `Pillow`). Basta iniciar em segundo plano (ou adicionar ao autostart da sua DE):
+
+```bash
+~/.local/bin/sky-panel-tray &
+```
+
+- **Clique** no ícone abre o painel `sky-panel` (com SVGs próprios, sem precisar de Nerd Font).
+- **Botão direito:** `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração` e `Sair`.
+- Atualiza automaticamente a cada 10 minutos. *(No GNOME, ative a extensão **AppIndicator and KStatusNotifierItem Support**.)*
+
 ### Atualizando (Linux)
 
 Ainda não há auto-atualizador na interface Linux. Se instalou com `--symlink`, basta `git pull --ff-only && pkill -SIGRTMIN+8 -x waybar`. Caso contrário, atualize preservando seu `weather.json` e seu tema atual:
@@ -145,6 +159,8 @@ cd sky-panel && git pull --ff-only
 install -m 644 bin/weather_core.py ~/.local/bin/weather_core.py
 install -m 755 bin/waybar-weather ~/.local/bin/waybar-weather
 install -m 755 bin/sky-panel ~/.local/bin/sky-panel
+install -m 755 bin/sky-panel-tray ~/.local/bin/sky-panel-tray
+install -m 644 assets/icons/*.svg ~/.local/share/sky-panel/icons/
 pkill -SIGRTMIN+8 -x waybar
 ```
 
