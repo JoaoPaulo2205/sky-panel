@@ -274,6 +274,10 @@ Variáveis suportadas (`@define-color`): `bt_bg`, `bt_bg_dark`, `bt_surface`, `b
 
 ---
 
+## Feedback e contribuições
+
+Críticas, sugestões, relatos de bug e correções são muito bem-vindos! Abra uma issue (ou envie um PR) pela aba [Issues do GitHub](https://github.com/JoaoPaulo2205/sky-panel/issues).
+
 ## Créditos e dados
 
 - Dados meteorológicos: [Open-Meteo](https://open-meteo.com/) (ECMWF, ICON e GFS) e Open-Meteo Geocoding API.
