@@ -212,6 +212,22 @@ class SkyPanelAPI:
         wcore.save_config(lat, lon, city)
         return self._ctl.do_refresh(force=True)
 
+    def locate_device(self, lat: float | None = None, lon: float | None = None) -> dict[str, Any]:
+        if lat is not None and lon is not None:
+            try:
+                f_lat, f_lon = float(lat), float(lon)
+            except (TypeError, ValueError):
+                return {"error": "Coordenadas inválidas.", **self._ctl.build_state()}
+            city = wcore.reverse_geocode(f_lat, f_lon)
+            wcore.save_config(f_lat, f_lon, city)
+            return self._ctl.do_refresh(force=True)
+        coords = wcore.geolocate_ip()
+        if coords is None:
+            return {"error": "Não foi possível obter a localização do dispositivo.", **self._ctl.build_state()}
+        f_lat, f_lon, city = coords
+        wcore.save_config(f_lat, f_lon, city)
+        return self._ctl.do_refresh(force=True)
+
     def hide(self) -> None:
         self._ctl.hide_window()
 

@@ -143,6 +143,22 @@
     color: var(--fg);
     border: 1px solid var(--border);
   }
+  .pin-btn {
+    width: 32px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .pin-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .pin-btn svg { width: 15px; height: 15px; }
+  .pin-btn.locating { color: var(--accent); border-color: var(--accent); animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
   .results { display: flex; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto; }
   .res-item {
     background: transparent;
@@ -321,9 +337,10 @@
 
   <div id="search-wrap" class="search-wrap">
     <div class="search-row">
-      <input id="city-input" type="text" placeholder="Buscar cidade (ex.: Curitiba)..." />
+      <input id="city-input" type="text" placeholder="Buscar cidade (ex.: Curitiba)..." autocomplete="off" />
+      <button id="city-pin-btn" class="pin-btn" title="Usar localização do dispositivo"></button>
       <button id="city-search-btn" class="btn-sm">Buscar</button>
-      <button id="city-cancel-btn" class="btn-sm btn-ghost">✕</button>
+      <button id="city-cancel-btn" class="btn-sm btn-ghost" title="Fechar">✕</button>
     </div>
     <div id="city-results" class="results"></div>
   </div>
@@ -339,6 +356,9 @@
   let SHOW_7 = false;
   let NEXT_REFRESH = "";
   let TTL_MIN = 10;
+  let searchTimer = null;
+  let searchReqId = 0;
+  let locating = false;
 
   function esc(str) {
     return String(str ?? "").replace(/[&<>"']/g, c => ({
@@ -372,6 +392,13 @@
     rbtn.innerHTML = icon("refresh");
     rbtn.classList.toggle("spinning", REFRESHING);
     rbtn.disabled = REFRESHING;
+
+    const pbtn = document.getElementById("city-pin-btn");
+    if (pbtn) {
+      pbtn.innerHTML = icon("pin");
+      pbtn.classList.toggle("locating", locating);
+      pbtn.disabled = locating;
+    }
 
     if (!DATA) {
       hdrIcon.className = "hdr-icon";
@@ -498,13 +525,34 @@
     window.skySetState(res);
   }
 
+  function clearCityResults() {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    searchReqId++;
+    document.getElementById("city-results").innerHTML = "";
+  }
+
+  function resetCitySearch() {
+    clearCityResults();
+    document.getElementById("city-input").value = "";
+    document.getElementById("search-wrap").classList.remove("open");
+  }
+
   async function doSearchCity() {
+    clearTimeout(searchTimer);
+    searchTimer = null;
     const inp = document.getElementById("city-input");
     const box = document.getElementById("city-results");
     const q = inp.value.trim();
-    if (q.length < 2 || !window.pywebview) return;
+    if (q.length < 2) {
+      clearCityResults();
+      return;
+    }
+    if (!window.pywebview) return;
+    const reqId = ++searchReqId;
     box.innerHTML = `<div class="range">Buscando...</div>`;
     const items = await window.pywebview.api.search_city(q);
+    if (reqId !== searchReqId) return;
     if (!items.length) {
       box.innerHTML = `<div class="range">Nenhuma cidade encontrada.</div>`;
       return;
@@ -515,7 +563,7 @@
     box.querySelectorAll(".res-item").forEach(btn => {
       btn.onclick = async () => {
         const picked = items[Number(btn.dataset.idx)];
-        document.getElementById("search-wrap").classList.remove("open");
+        resetCitySearch();
         REFRESHING = true;
         render();
         const res = await window.pywebview.api.set_city(picked.lat, picked.lon, picked.city);
@@ -524,19 +572,75 @@
     });
   }
 
+  async function doLocateDevice() {
+    if (locating || !window.pywebview) return;
+    clearCityResults();
+    locating = true;
+    const box = document.getElementById("city-results");
+    const pbtn = document.getElementById("city-pin-btn");
+    pbtn.classList.add("locating");
+    pbtn.disabled = true;
+    box.innerHTML = `<div class="range">Obtendo localização do dispositivo...</div>`;
+
+    const finishWithCoords = async (lat, lon) => {
+      try {
+        const res = await window.pywebview.api.locate_device(lat, lon);
+        if (res && res.error) {
+          box.innerHTML = `<div class="range">${esc(res.error)}</div>`;
+        } else {
+          resetCitySearch();
+          window.skySetState(res);
+        }
+      } catch (_e) {
+        box.innerHTML = `<div class="range">Não foi possível obter a localização.</div>`;
+      } finally {
+        locating = false;
+        pbtn.classList.remove("locating");
+        pbtn.disabled = false;
+      }
+    };
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        pos => finishWithCoords(pos.coords.latitude, pos.coords.longitude),
+        () => finishWithCoords(null, null),
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+      );
+    } else {
+      await finishWithCoords(null, null);
+    }
+  }
+
   document.getElementById("refresh-btn").onclick = doRefresh;
   document.getElementById("city-btn").onclick = () => {
     const w = document.getElementById("search-wrap");
-    w.classList.toggle("open");
-    if (w.classList.contains("open")) document.getElementById("city-input").focus();
+    if (w.classList.contains("open")) {
+      resetCitySearch();
+    } else {
+      w.classList.add("open");
+      document.getElementById("city-input").focus();
+    }
   };
-  document.getElementById("city-cancel-btn").onclick = () => document.getElementById("search-wrap").classList.remove("open");
+  document.getElementById("city-pin-btn").onclick = doLocateDevice;
+  document.getElementById("city-cancel-btn").onclick = resetCitySearch;
   document.getElementById("city-search-btn").onclick = doSearchCity;
+  document.getElementById("city-input").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    const q = document.getElementById("city-input").value.trim();
+    if (q.length < 2) {
+      clearCityResults();
+      return;
+    }
+    searchTimer = setTimeout(doSearchCity, 500);
+  });
   document.getElementById("city-input").addEventListener("keydown", e => {
     if (e.key === "Enter") doSearchCity();
   });
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && window.pywebview) window.pywebview.api.hide();
+    if (e.key === "Escape") {
+      resetCitySearch();
+      if (window.pywebview) window.pywebview.api.hide();
+    }
   });
 
   window.addEventListener("pywebviewready", async () => {

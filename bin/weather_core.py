@@ -127,6 +127,57 @@ def save_config(lat: float, lon: float, city: str) -> Path:
     return cfg_path
 
 
+def geolocate_ip() -> tuple[float, float, str] | None:
+    try:
+        geo = fetch_json("https://ipapi.co/json/", timeout=4.0)
+        lat = geo.get("latitude")
+        lon = geo.get("longitude")
+        if lat is not None and lon is not None:
+            region = geo.get("region_code") or geo.get("region") or ""
+            city = str(geo.get("city") or "Local")
+            label = f"{city} - {region}" if region else city
+            return float(lat), float(lon), label
+    except Exception:
+        pass
+    try:
+        geo = fetch_json("https://ipwho.is/", timeout=4.0)
+        if geo.get("success") and geo.get("latitude") is not None and geo.get("longitude") is not None:
+            region = geo.get("region_code") or geo.get("region") or ""
+            city = str(geo.get("city") or "Local")
+            label = f"{city} - {region}" if region else city
+            return float(geo["latitude"]), float(geo["longitude"]), label
+    except Exception:
+        pass
+    try:
+        geo = fetch_json("http://ip-api.com/json/?fields=status,city,region,lat,lon", timeout=4.0)
+        if geo.get("status") == "success":
+            region = geo.get("region") or ""
+            city = str(geo.get("city") or "Local")
+            label = f"{city} - {region}" if region else city
+            return float(geo["lat"]), float(geo["lon"]), label
+    except Exception:
+        pass
+    return None
+
+
+def reverse_geocode(lat: float, lon: float) -> str:
+    try:
+        url = (
+            "https://api.bigdatacloud.net/data/reverse-geocode-client?"
+            + urllib.parse.urlencode({"latitude": lat, "longitude": lon, "localityLanguage": "pt"})
+        )
+        geo = fetch_json(url, timeout=5.0)
+        city = str(geo.get("city") or geo.get("locality") or "").strip()
+        sub = str(geo.get("principalSubdivisionCode") or geo.get("principalSubdivision") or "").strip()
+        if "-" in sub:
+            sub = sub.split("-")[-1].strip()
+        if city:
+            return f"{city} - {sub}" if sub and sub.lower() != city.lower() else city
+    except Exception:
+        pass
+    return "Minha localização"
+
+
 def get_coords() -> tuple[float, float, str] | None:
     for cfg_path in get_config_candidates():
         if cfg_path.is_file():
@@ -135,14 +186,7 @@ def get_coords() -> tuple[float, float, str] | None:
                 return float(c["lat"]), float(c["lon"]), str(c.get("city", "Local"))
             except Exception:
                 continue
-    try:
-        geo = fetch_json("https://ipapi.co/json/", timeout=4.0)
-        region = geo.get("region_code") or geo.get("region") or ""
-        city = str(geo.get("city", "Local"))
-        label = f"{city} - {region}" if region else city
-        return float(geo["latitude"]), float(geo["longitude"]), label
-    except Exception:
-        return None
+    return geolocate_ip()
 
 
 def geocode_city(query: str, count: int = 5) -> list[dict[str, Any]]:
