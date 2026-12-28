@@ -37,7 +37,7 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
 | --- | --- | --- |
 | **Linux (Wayland + Waybar)** | Pronto | `waybar-weather` + `sky-panel` (GTK4 + `gtk4-layer-shell`) |
 | **Linux (outros compositores / X11)** | Parcial | Sem `libgtk4-layer-shell`, abre como janela flutuante comum |
-| **Windows 10 / 11** | Implementado (pronto para teste/build) | `pystray` na bandeja + painel WebView2 (`pywebview`) com SVGs próprios e tema claro/escuro automático |
+| **Windows 10 / 11** | Pronto | `pystray` na bandeja + painel WebView2 (`pywebview`), SVGs próprios, tema claro/escuro automático e auto-atualização integrada |
 
 ---
 
@@ -73,7 +73,7 @@ sky-panel/
 │   ├── requirements.txt      # pystray, Pillow, pywebview
 │   ├── build.ps1             # Script PyInstaller para gerar dist\sky-panel.exe
 │   ├── install.ps1           # Instala (EXE ou Python/pythonw) + ativa início automático
-│   ├── update.ps1            # Atualiza via git pull e reinicia (acionado pela bandeja)
+│   ├── update.ps1            # Script de atualização manual e swap de sky-panel.exe (-SwapOnly)
 │   └── uninstall.ps1         # Remove atalhos e executável instalado
 ├── config/
 │   ├── weather.example.json  # Exemplo de coordenadas fixas
@@ -92,24 +92,24 @@ sky-panel/
 ### Dependências
 
 - Python 3.10+
-- GTK4 + Libadwaita + PyGObject (`python-gobject`)
+- GTK4 + Libadwaita + PyGObject (`python-gobject`) + PyCairo (`python-cairo` / `python3-cairo`)
 - `gtk4-layer-shell` (para posicionar o painel como overlay no Wayland)
 - `waybar`
 - Fonte Nerd Font (ex.: `JetBrainsMono Nerd Font`)
 
 **Arch Linux:**
 ```bash
-sudo pacman -S python python-gobject gtk4 libadwaita gtk4-layer-shell waybar ttf-jetbrains-mono-nerd
+sudo pacman -S python python-gobject python-cairo gtk4 libadwaita gtk4-layer-shell waybar ttf-jetbrains-mono-nerd
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install python3 python3-gobject gtk4 libadwaita gtk4-layer-shell waybar
+sudo dnf install python3 python3-gobject python3-cairo gtk4 libadwaita gtk4-layer-shell waybar
 ```
 
 **Debian / Ubuntu:**
 ```bash
-sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libgtk4-layer-shell0 gir1.2-gtk4layershell-1.0 waybar
+sudo apt install python3 python3-gi python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgtk4-layer-shell0 gir1.2-gtk4layershell-1.0 waybar
 ```
 
 ### Instalando
@@ -124,6 +124,20 @@ Copie `weather_core.py`, `waybar-weather` e `sky-panel` automaticamente para `~/
 
 ```bash
 pkill -SIGUSR2 waybar
+```
+
+> **Nota para quem já usa tema dinâmico:** o `install.sh` cria `~/.config/sky-panel/theme.css` (a partir de `theme.example.css`) se o arquivo não existir, e ele tem prioridade sobre `~/.local/state/theme/current/bt-ui.css`. Se preferir continuar usando seu tema dinâmico, apague ou não crie `~/.config/sky-panel/theme.css`.
+
+### Atualizando (Linux)
+
+Ainda não há auto-atualizador na interface Linux. Para atualizar preservando seu `weather.json` e seu tema atual:
+
+```bash
+cd sky-panel && git pull --ff-only
+install -m 644 bin/weather_core.py ~/.local/bin/weather_core.py
+install -m 755 bin/waybar-weather ~/.local/bin/waybar-weather
+install -m 755 bin/sky-panel ~/.local/bin/sky-panel
+pkill -SIGRTMIN+8 -x waybar
 ```
 
 ---
@@ -147,10 +161,10 @@ O `install.ps1`:
 
 - Um ícone com a temperatura atual aparece na **bandeja do sistema** (canto inferior direito).
 - **Clique** no ícone para abrir/ocultar o painel.
-- **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja.
-- Clique no **nome da cidade** no cabeçalho para buscar e salvar outra cidade pelo nome.
+- **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja (se a busca estiver aberta, `Esc` fecha a busca primeiro).
+- Clique no **nome da cidade** no cabeçalho para buscar (debounce de `500ms`), navegar com `↑`/`↓`/`Tab`/`Shift+Tab` + `Enter`, ou clicar no **botão pinpoint** para usar a localização do dispositivo (`navigator.geolocation` com fallback por IP). Ao selecionar, a busca é limpa e recolhida automaticamente.
 - O rodapé e o tooltip da bandeja mostram o horário da **última atualização** e da **próxima atualização automática** (a cada 10 min).
-- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, **`Atualizar sky-panel`** (roda `windows\update.ps1` com `git pull` e reinicia automaticamente), `Sair` (encerra o app).
+- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, **`Atualizar sky-panel`** (atualiza em segundo plano sem abrir `cmd`, exibe barra de progresso com ícones animados e confirmação final com botão `OK`; no modo EXE usa `windows\update.ps1 -SwapOnly` para trocar o executável), `Sair` (encerra o app).
 
 ### Gerando executável único (`sky-panel.exe`) e já instalando
 
@@ -175,7 +189,9 @@ powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1
 ### Caminhos no Windows
 
 - Configuração: `%APPDATA%\sky-panel\weather.json`
+- Metadados de instalação (`repo_dir` e `mode`): `%APPDATA%\sky-panel\install.json`
 - Cache: `%LOCALAPPDATA%\sky-panel\weather-data.json`
+- Log da última atualização: `%LOCALAPPDATA%\sky-panel\update.log`
 
 ---
 
@@ -184,8 +200,8 @@ powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1
 ### Localização (`weather.json`)
 
 Ordem de leitura:
-- **Linux:** `$XDG_CONFIG_HOME/sky-panel/weather.json` → `$XDG_CONFIG_HOME/weather.json` → geolocalização via `ipapi.co`
-- **Windows:** `%APPDATA%\sky-panel\weather.json` → geolocalização via `ipapi.co` (ou escolha pela busca no painel)
+- **Linux:** `$XDG_CONFIG_HOME/sky-panel/weather.json` → `$XDG_CONFIG_HOME/weather.json` → geolocalização por IP (`ipapi.co` → `ipwho.is` → `ip-api.com`)
+- **Windows:** `%APPDATA%\sky-panel\weather.json` → geolocalização por IP (`ipapi.co` → `ipwho.is` → `ip-api.com`) ou escolha pela busca/pinpoint no painel
 
 Exemplo:
 ```json
@@ -215,7 +231,8 @@ Variáveis suportadas (`@define-color`): `bt_bg`, `bt_bg_dark`, `bt_surface`, `b
 ## Créditos e dados
 
 - Dados meteorológicos: [Open-Meteo](https://open-meteo.com/) (ECMWF, ICON e GFS) e Open-Meteo Geocoding API.
-- Geolocalização de fallback: [ipapi.co](https://ipapi.co/).
+- Geolocalização de fallback (IP): [ipapi.co](https://ipapi.co/), [ipwho.is](https://ipwho.is/) e [ip-api.com](https://ip-api.com/).
+- Geocodificação reversa (coordenadas → cidade): [BigDataCloud](https://www.bigdatacloud.com/).
 
 ## Licença
 
