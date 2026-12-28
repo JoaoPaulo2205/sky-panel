@@ -540,12 +540,18 @@
   });
 
   window.addEventListener("pywebviewready", async () => {
-    const state = await window.pywebview.api.get_state();
-    window.skySetState(state);
+    try {
+      const state = await window.pywebview.api.get_state();
+      window.skySetState(state);
+    } catch (_e) {}
   });
 
-  applyTheme("auto");
-  render();
+  if (window.__SKY_INITIAL_STATE__) {
+    window.skySetState(window.__SKY_INITIAL_STATE__);
+  } else {
+    applyTheme("auto");
+    render();
+  }
 </script>
 </body>
 </html>

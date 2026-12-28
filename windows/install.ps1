@@ -11,6 +11,9 @@ $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $BuiltExe = Join-Path $RepoRoot "dist\sky-panel.exe"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\sky-panel"
 $InstalledExe = Join-Path $InstallDir "sky-panel.exe"
+$ConfigDir = Join-Path $env:APPDATA "sky-panel"
+$MetaPath = Join-Path $ConfigDir "install.json"
+$PidPath = Join-Path $env:LOCALAPPDATA "sky-panel\sky-panel.pid"
 $StartupDir = [Environment]::GetFolderPath("Startup")
 $ProgramsDir = [Environment]::GetFolderPath("Programs")
 $StartupLink = Join-Path $StartupDir "Sky Panel.lnk"
@@ -40,8 +43,17 @@ if ($Build) {
     & (Join-Path $ScriptDir "build.ps1")
 }
 
-# Encerra instancia anterior do exe se estiver aberta
+# Encerra instancia anterior (exe ou pythonw) se estiver aberta
 Get-Process -Name "sky-panel" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if (Test-Path $PidPath) {
+    try {
+        $OldPid = (Get-Content -Raw -Path $PidPath).Trim()
+        if ($OldPid -match '^\d+$') {
+            Stop-Process -Id ([int]$OldPid) -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+    Remove-Item -Force -Path $PidPath -ErrorAction SilentlyContinue
+}
 
 if (Test-Path $BuiltExe) {
     Write-Host "Instalando executavel em $InstallDir..."
@@ -50,6 +62,7 @@ if (Test-Path $BuiltExe) {
     $Target = $InstalledExe
     $ArgsStr = ""
     $WorkDir = $InstallDir
+    $Mode = "exe"
 } else {
     Write-Host "dist\sky-panel.exe nao encontrado; instalando modo Python (sem console)..."
     $PythonCmd = Get-Command python -ErrorAction Stop
@@ -62,7 +75,16 @@ if (Test-Path $BuiltExe) {
     }
     $ArgsStr = "`"$RepoRoot\windows\sky_panel_win.py`""
     $WorkDir = $RepoRoot
+    $Mode = "python"
 }
+
+# Salva origem do repositorio para o script de atualizacao (menu da bandeja)
+New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+$Meta = @{
+    repo_dir = $RepoRoot
+    mode     = $Mode
+} | ConvertTo-Json
+Set-Content -Path $MetaPath -Value $Meta -Encoding UTF8
 
 # Atalho no Menu Iniciar
 New-Shortcut -LinkPath $MenuLink -TargetPath $Target -Arguments $ArgsStr -WorkingDirectory $WorkDir

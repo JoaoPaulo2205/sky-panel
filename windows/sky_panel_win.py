@@ -32,6 +32,57 @@ WIN_H = 420
 MARGIN_PX = 12
 
 
+def get_install_meta_path() -> Path:
+    return wcore.get_config_dir() / "install.json"
+
+
+def get_pid_path() -> Path:
+    return wcore.get_cache_path().parent / "sky-panel.pid"
+
+
+def load_install_meta() -> dict[str, Any]:
+    meta_path = get_install_meta_path()
+    if meta_path.is_file():
+        try:
+            d = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {}
+
+
+def resolve_update_script() -> Path | None:
+    meta = load_install_meta()
+    repo_dir = meta.get("repo_dir")
+    if isinstance(repo_dir, str) and repo_dir:
+        cand = Path(repo_dir) / "windows" / "update.ps1"
+        if cand.is_file():
+            return cand
+    local_cand = BASE_DIR / "windows" / "update.ps1"
+    if local_cand.is_file():
+        return local_cand
+    return None
+
+
+def write_pid_file() -> None:
+    try:
+        pid_path = get_pid_path()
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def remove_pid_file() -> None:
+    try:
+        pid_path = get_pid_path()
+        if pid_path.is_file():
+            pid_path.unlink()
+    except OSError:
+        pass
+
+
 def load_svgs() -> dict[str, str]:
     icons: dict[str, str] = {}
     if not ICONS_DIR.is_dir():
@@ -42,6 +93,15 @@ def load_svgs() -> dict[str, str]:
         except OSError:
             continue
     return icons
+
+
+def build_initial_html(state: dict[str, Any]) -> str:
+    raw_html = PANEL_HTML.read_text(encoding="utf-8")
+    payload = json.dumps(state, ensure_ascii=False).replace("</", "<\\/")
+    boot = f"<script>window.__SKY_INITIAL_STATE__ = {payload};</script>"
+    if "</head>" in raw_html:
+        return raw_html.replace("</head>", boot + "\n</head>", 1)
+    return boot + raw_html
 
 
 def detect_windows_theme() -> str:
@@ -166,6 +226,7 @@ class SkyPanelController:
         self._visible = False
         self._quitting = False
         self._hooked = False
+        self._js_ready = False
         self._last_hide_ts = 0.0
         self._next_refresh_ts = time.time() + max(0.0, wcore.TTL_SEC - get_cache_age_sec())
         self._stop_event = threading.Event()
@@ -181,11 +242,11 @@ class SkyPanelController:
         }
 
     def push_state(self) -> None:
-        if self.window is None:
+        if self.window is None or not self._js_ready:
             return
         try:
             payload = json.dumps(self.build_state(), ensure_ascii=False)
-            self.window.evaluate_js(f"window.skySetState({payload})")
+            self.window.evaluate_js(f"if (window.skySetState) window.skySetState({payload});")
         except Exception:
             pass
 
@@ -197,7 +258,6 @@ class SkyPanelController:
         temp = d.get("temp", "--")
         upd = str(d.get("updated_at", "--:--"))
         nxt = format_next_refresh(self._next_refresh_ts)
-        # Limite do tooltip na bandeja do Windows: 127 caracteres
         txt = f"{city} • {temp}°C\nAtualizado {upd} • Próx. {nxt}"
         return txt[:127]
 
@@ -266,6 +326,24 @@ class SkyPanelController:
             except Exception:
                 pass
 
+    def _ensure_child_controls_visible(self, form) -> None:
+        try:
+            from System.Windows.Forms import DockStyle  # type: ignore[import-not-found]
+
+            for ctrl in form.Controls:
+                try:
+                    ctrl.Visible = True
+                    ctrl.Dock = DockStyle.Fill
+                    ctrl.Bounds = form.ClientRectangle
+                    ctrl.Refresh()
+                except Exception:
+                    continue
+            form.PerformLayout()
+            form.Invalidate(True)
+            form.Update()
+        except Exception:
+            pass
+
     def _hook_winforms_events(self) -> None:
         if self._hooked or self.window is None or sys.platform != "win32":
             return
@@ -309,52 +387,39 @@ class SkyPanelController:
     def show_window(self) -> None:
         if self.window is None:
             return
+        # Usa window.show() do pywebview para ativar corretamente o controller do WebView2
+        try:
+            self.window.show()
+        except Exception:
+            pass
+        self._visible = True
 
-        def do_show_winforms() -> None:
-            form = self.window.native  # type: ignore[union-attr]
+        def after_show() -> None:
+            form = getattr(self.window, "native", None)
+            if form is None:
+                return
             self._hook_winforms_events()
-            form.TopMost = True
-            self._position_bottom_right_winforms(form)
-            form.Show()
-            self._position_bottom_right_winforms(form)
-            form.BringToFront()
-            form.Activate()
             try:
+                form.TopMost = True
+                self._position_bottom_right_winforms(form)
+                self._ensure_child_controls_visible(form)
+                form.BringToFront()
+                form.Activate()
                 if form.ActiveControl is not None:
                     form.ActiveControl.Focus()
                 else:
                     form.Focus()
             except Exception:
                 pass
-            self._visible = True
-            threading.Thread(target=self.push_state, daemon=True).start()
 
-        if self._run_on_form(do_show_winforms):
-            return
-
-        x, y = get_bottom_right_pos_fallback(WIN_W, WIN_H)
-        try:
-            self.window.move(x, y)
-            self.window.show()
-            self._visible = True
-            self.push_state()
-        except Exception:
-            pass
+        self._run_on_form(after_show)
+        threading.Thread(target=self.push_state, daemon=True).start()
 
     def hide_window(self) -> None:
         if self.window is None:
             return
         self._last_hide_ts = time.monotonic()
         self._visible = False
-
-        def do_hide_winforms() -> None:
-            try:
-                self.window.native.Hide()  # type: ignore[union-attr]
-            except Exception:
-                pass
-
-        if self._run_on_form(do_hide_winforms):
-            return
         try:
             self.window.hide()
         except Exception:
@@ -377,6 +442,45 @@ class SkyPanelController:
         else:
             subprocess.Popen(["xdg-open", str(cfg_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def run_self_update(self) -> None:
+        script = resolve_update_script()
+        if script is None:
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+
+                    ctypes.windll.user32.MessageBoxW(
+                        0,
+                        "Nao foi possivel localizar windows\\update.ps1.\nRode windows\\install.ps1 a partir do repositorio clonado.",
+                        "Atualizar Sky Panel",
+                        0x40,
+                    )
+                except Exception:
+                    pass
+            return
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script),
+                    "-Pause",
+                ],
+                cwd=str(script.parent.parent),
+                creationflags=flags,
+            )
+        else:
+            subprocess.Popen(
+                ["pwsh", "-NoProfile", "-File", str(script)],
+                cwd=str(script.parent.parent),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
     def _auto_loop(self) -> None:
         if get_cache_age_sec() >= wcore.TTL_SEC:
             self.do_refresh(force=True)
@@ -384,7 +488,6 @@ class SkyPanelController:
             self._next_refresh_ts = time.time() + max(5.0, wcore.TTL_SEC - get_cache_age_sec())
             self.update_tray()
             self.push_state()
-        # Acorda a cada 30s para respeitar o TTL mesmo após hibernar/suspender o Windows
         while not self._stop_event.wait(30):
             if get_cache_age_sec() >= wcore.TTL_SEC:
                 self.do_refresh(force=True)
@@ -393,11 +496,13 @@ class SkyPanelController:
         import pystray
         import webview
 
+        write_pid_file()
         api = SkyPanelAPI(self)
         x, y = get_bottom_right_pos_fallback(WIN_W, WIN_H)
+        initial_html = build_initial_html(self.build_state())
         self.window = webview.create_window(
             "Sky Panel",
-            url=PANEL_HTML.as_uri(),
+            html=initial_html,
             js_api=api,
             width=WIN_W,
             height=WIN_H,
@@ -419,8 +524,13 @@ class SkyPanelController:
         def on_shown() -> None:
             self._hook_winforms_events()
 
+        def on_loaded() -> None:
+            self._js_ready = True
+            self.push_state()
+
         self.window.events.closing += on_closing
         self.window.events.shown += on_shown
+        self.window.events.loaded += on_loaded
 
         def on_tray_open(_icon, _item=None) -> None:
             self.toggle_window()
@@ -431,9 +541,13 @@ class SkyPanelController:
         def on_tray_cfg(_icon, _item=None) -> None:
             self.open_config_dir()
 
+        def on_tray_update(_icon, _item=None) -> None:
+            self.run_self_update()
+
         def on_tray_quit(_icon, _item=None) -> None:
             self._quitting = True
             self._stop_event.set()
+            remove_pid_file()
             if self.tray is not None:
                 self.tray.stop()
             if self.window is not None:
@@ -451,6 +565,7 @@ class SkyPanelController:
             pystray.MenuItem("Abrir painel", on_tray_open, default=True),
             pystray.MenuItem("Atualizar agora", on_tray_refresh),
             pystray.MenuItem("Abrir pasta de configuração", on_tray_cfg),
+            pystray.MenuItem("Atualizar sky-panel", on_tray_update),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Sair", on_tray_quit),
         )
@@ -459,9 +574,14 @@ class SkyPanelController:
         def start_tray() -> None:
             self.tray.run()
 
+        webview_storage = wcore.get_cache_path().parent / "webview"
+        webview_storage.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=start_tray, daemon=True).start()
         threading.Thread(target=self._auto_loop, daemon=True).start()
-        webview.start(debug=False)
+        try:
+            webview.start(debug=False, private_mode=False, storage_path=str(webview_storage))
+        finally:
+            remove_pid_file()
         return 0
 
 
@@ -477,6 +597,7 @@ def main() -> int:
                     "cache_path": str(wcore.get_cache_path()),
                     "has_data": ctl.data is not None,
                     "next_refresh": format_next_refresh(ctl._next_refresh_ts),
+                    "update_script": str(resolve_update_script() or ""),
                 },
                 ensure_ascii=False,
             )

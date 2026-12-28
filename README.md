@@ -50,6 +50,7 @@ sky-panel/
 │   ├── requirements.txt      # pystray, Pillow, pywebview
 │   ├── build.ps1             # Script PyInstaller para gerar dist\sky-panel.exe
 │   ├── install.ps1           # Instala (EXE ou Python/pythonw) + ativa início automático
+│   ├── update.ps1            # Atualiza via git pull e reinicia (acionado pela bandeja)
 │   └── uninstall.ps1         # Remove atalhos e executável instalado
 ├── config/
 │   ├── weather.example.json  # Exemplo de coordenadas fixas
@@ -126,7 +127,7 @@ O `install.ps1`:
 - **Perder foco** (clicar fora) ou pressionar **`Esc`** oculta o painel de volta para a bandeja.
 - Clique no **nome da cidade** no cabeçalho para buscar e salvar outra cidade pelo nome.
 - O rodapé e o tooltip da bandeja mostram o horário da **última atualização** e da **próxima atualização automática** (a cada 10 min).
-- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, `Sair` (encerra o app).
+- **Botão direito** no ícone da bandeja: `Abrir painel`, `Atualizar agora`, `Abrir pasta de configuração`, **`Atualizar sky-panel`** (roda `windows\update.ps1` com `git pull` e reinicia automaticamente), `Sair` (encerra o app).
 
 ### Gerando executável único (`sky-panel.exe`) e já instalando
 
