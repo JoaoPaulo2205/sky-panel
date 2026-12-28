@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import ctypes
+import datetime as dt
 import importlib.machinery
 import importlib.util
+import math
 import os
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,7 @@ for _lib in ("libgtk4-layer-shell.so", "libgtk4-layer-shell.so.0"):
     except OSError:
         continue
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -64,16 +68,25 @@ DEFAULT_THEME_CSS = """
 @define-color bt_red #F38BA8;
 """
 
-_SIBLING_WEATHER = Path(__file__).resolve().parent / "waybar-weather"
-WEATHER_MOD_PATH = _SIBLING_WEATHER if _SIBLING_WEATHER.is_file() else BIN_DIR / "waybar-weather"
+_HERE = Path(__file__).resolve().parent
 
 
-def load_weather_mod():
-    loader = importlib.machinery.SourceFileLoader("waybar_weather", str(WEATHER_MOD_PATH))
-    spec = importlib.util.spec_from_loader("waybar_weather", loader)
+def _load_module(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def load_weather_mod():
+    for candidate in (_HERE / "weather_core.py", BIN_DIR / "weather_core.py"):
+        if candidate.is_file():
+            return _load_module("weather_core", candidate)
+    for candidate in (_HERE / "waybar-weather", BIN_DIR / "waybar-weather"):
+        if candidate.is_file():
+            return _load_module("waybar_weather", candidate)
+    raise RuntimeError("weather_core.py não encontrado.")
 
 
 def load_theme_css() -> str:
@@ -87,6 +100,75 @@ def load_theme_css() -> str:
 
 
 WMOD = load_weather_mod()
+
+
+def get_cache_age_sec() -> float:
+    ttl = float(getattr(WMOD, "TTL_SEC", 600))
+    cache_fn = getattr(WMOD, "get_cache_path", None)
+    if cache_fn is None:
+        return ttl
+    cp = cache_fn()
+    if not cp.is_file():
+        return ttl
+    try:
+        return max(0.0, time.time() - cp.stat().st_mtime)
+    except OSError:
+        return ttl
+
+
+def format_next_refresh(next_ts: float) -> str:
+    return dt.datetime.fromtimestamp(next_ts).strftime("%H:%M")
+
+
+def make_pin_icon(size: int = 15) -> Gtk.DrawingArea:
+    """Desenha um pinpoint minimalista (gota sólida com furo central) na cor atual do tema."""
+    area = Gtk.DrawingArea()
+    area.set_content_width(size)
+    area.set_content_height(size)
+    area.set_halign(Gtk.Align.CENTER)
+    area.set_valign(Gtk.Align.CENTER)
+
+    def draw(_area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        s = min(w, h) / 24.0
+        ox = (w - 24.0 * s) / 2.0
+        oy = (h - 24.0 * s) / 2.0
+        rgba = area.get_color()
+        cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, rgba.alpha)
+        cr.set_fill_rule(cairo.FillRule.EVEN_ODD)
+        cr.translate(ox, oy)
+        cr.scale(s, s)
+
+        # Contorno externo do pin (equivalente ao assets/icons/pin.svg)
+        cr.move_to(12.0, 2.0)
+        cr.curve_to(7.86, 2.0, 4.5, 5.36, 4.5, 9.5)
+        cr.curve_to(4.5, 14.9, 10.65, 20.8, 11.45, 21.55)
+        cr.curve_to(11.76, 21.84, 12.24, 21.84, 12.55, 21.55)
+        cr.curve_to(13.35, 20.8, 19.5, 14.9, 19.5, 9.5)
+        cr.curve_to(19.5, 5.36, 16.14, 2.0, 12.0, 2.0)
+        cr.close_path()
+
+        # Furo circular interno
+        cr.new_sub_path()
+        cr.arc(12.0, 9.5, 3.25, 0.0, 2.0 * math.pi)
+        cr.close_path()
+        cr.fill()
+
+    area.set_draw_func(draw)
+    return area
+
+
+def make_skel_block(width: int = -1, height: int = 12, pill: bool = False) -> Gtk.Box:
+    b = Gtk.Box()
+    b.add_css_class("sky-skel")
+    if pill:
+        b.add_css_class("pill")
+    if width > 0 and height > 0:
+        b.set_size_request(width, height)
+    elif height > 0:
+        b.set_size_request(-1, height)
+    if width < 0:
+        b.set_hexpand(True)
+    return b
 
 
 def make_stat_tile(icon: str, value: str, label: str, icon_cls: str = "") -> Gtk.Box:
@@ -141,11 +223,20 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self.set_title("Clima")
         self.add_css_class("sky-overlay")
         self.data: dict[str, Any] | None = WMOD.load_cache(ignore_ttl=True)
-        self.refreshing = False
+        self.refreshing = self.data is None
         self.show_7days = False
         self._collapsed_body_h = 0
-        self._scroll: Gtk.ScrolledWindow | None = None
         self._pending_scroll_to_days = False
+        self._next_refresh_ts = time.time() + max(0.0, float(getattr(WMOD, "TTL_SEC", 600)) - get_cache_age_sec())
+
+        # Estado da busca de cidade
+        self._search_open = False
+        self._search_timer_id: int | None = None
+        self._search_req_id = 0
+        self._locating = False
+        self._result_btns: list[Gtk.Button] = []
+        self._active_res_idx = -1
+        self._suppress_search_changed = False
 
         if Gtk4LayerShell is not None and Gtk4LayerShell.is_supported():
             Gtk4LayerShell.init_for_window(self)
@@ -169,7 +260,6 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         kc.connect("key-pressed", self._on_key_pressed)
         self.add_controller(kc)
 
-        # Atualiza silenciosamente se o cache estiver vencido ou sem previsão de 7 dias completa
         daily_cache = self.data.get("daily") if self.data else None
         if WMOD.load_cache(ignore_ttl=False) is None or not (daily_cache and daily_cache[0].get("status_short")):
             self._trigger_refresh(force=True)
@@ -199,22 +289,28 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             color: @bt_accent;
             padding-right: 4px;
         }}
-        .sky-header-icon.clear-day {{
-            color: @bt_yellow;
-        }}
-        .sky-header-icon.clear-night {{
-            color: @bt_blue;
-        }}
-        .sky-header-icon.rain {{
-            color: @bt_blue;
-        }}
-        .sky-header-icon.storm {{
-            color: @bt_red;
-        }}
+        .sky-header-icon.clear-day {{ color: @bt_yellow; }}
+        .sky-header-icon.clear-night {{ color: @bt_blue; }}
+        .sky-header-icon.rain {{ color: @bt_blue; }}
+        .sky-header-icon.storm {{ color: @bt_red; }}
         .sky-title {{
             font-size: 14px;
             font-weight: 700;
             color: @bt_fg;
+        }}
+        .sky-city-btn {{
+            background: transparent;
+            border: none;
+            box-shadow: none;
+            padding: 0;
+            min-height: 0;
+            color: @bt_fg;
+            font-size: 14px;
+            font-weight: 700;
+        }}
+        .sky-city-btn:hover,
+        .sky-city-btn:hover label {{
+            color: @bt_accent;
         }}
         .sky-range {{
             font-size: 11px;
@@ -242,6 +338,104 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             animation: sky-spin 0.9s linear infinite;
             color: @bt_accent;
         }}
+        @keyframes sky-pulse {{
+            0% {{ opacity: 1.0; }}
+            50% {{ opacity: 0.42; }}
+            100% {{ opacity: 1.0; }}
+        }}
+        .sky-search-wrap {{
+            background: @bt_bg_dark;
+            border: 1px solid @bt_border;
+            border-radius: 11px;
+            padding: 8px;
+        }}
+        .sky-search-entry {{
+            background: @bt_surface;
+            color: @bt_fg;
+            border: 1px solid @bt_border;
+            border-radius: 8px;
+            padding: 4px 10px;
+            font-size: 12px;
+            min-height: 30px;
+            box-shadow: none;
+        }}
+        .sky-search-entry:focus {{
+            border-color: @bt_accent;
+        }}
+        .sky-pin-btn {{
+            background: @bt_surface;
+            color: @bt_fg;
+            border: 1px solid @bt_border;
+            border-radius: 8px;
+            min-width: 32px;
+            min-height: 30px;
+            padding: 0;
+            box-shadow: none;
+        }}
+        .sky-pin-btn:hover {{
+            border-color: @bt_accent;
+            color: @bt_accent;
+        }}
+        .sky-pin-btn.locating {{
+            border-color: @bt_accent;
+            color: @bt_accent;
+            animation: sky-pulse 1s ease-in-out infinite;
+        }}
+        .sky-btn-sm {{
+            background: @bt_accent;
+            color: @bt_bg_dark;
+            border: none;
+            border-radius: 8px;
+            padding: 0 11px;
+            min-height: 30px;
+            font-size: 11px;
+            font-weight: 700;
+            box-shadow: none;
+        }}
+        .sky-btn-sm:hover {{
+            background: shade(@bt_accent, 1.08);
+        }}
+        .sky-btn-ghost {{
+            background: @bt_surface;
+            color: @bt_fg;
+            border: 1px solid @bt_border;
+            border-radius: 8px;
+            padding: 0 9px;
+            min-height: 30px;
+            font-size: 11px;
+            font-weight: 700;
+            box-shadow: none;
+        }}
+        .sky-btn-ghost:hover {{
+            border-color: @bt_accent;
+            color: @bt_accent;
+        }}
+        .sky-res-item {{
+            background: transparent;
+            color: @bt_fg;
+            border: 1px solid transparent;
+            border-radius: 7px;
+            padding: 5px 8px;
+            min-height: 0;
+            font-size: 11.5px;
+            box-shadow: none;
+        }}
+        .sky-res-item:hover,
+        .sky-res-item:focus,
+        .sky-res-item.active {{
+            background: @bt_surface;
+            color: @bt_accent;
+            border-color: alpha(@bt_accent, 0.5);
+        }}
+        .sky-res-coords {{
+            color: @bt_fg_muted;
+            font-size: 10.5px;
+        }}
+        .sky-res-msg {{
+            color: @bt_fg_muted;
+            font-size: 11px;
+            padding: 3px 4px;
+        }}
         .sky-stat {{
             background: @bt_bg_dark;
             border: 1px solid @bt_border;
@@ -252,15 +446,9 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             font-size: 20px;
             color: @bt_accent;
         }}
-        .sky-stat-icon.warm {{
-            color: @bt_yellow;
-        }}
-        .sky-stat-icon.rain {{
-            color: @bt_blue;
-        }}
-        .sky-stat-icon.storm {{
-            color: @bt_red;
-        }}
+        .sky-stat-icon.warm {{ color: @bt_yellow; }}
+        .sky-stat-icon.rain {{ color: @bt_blue; }}
+        .sky-stat-icon.storm {{ color: @bt_red; }}
         .sky-stat-val {{
             font-size: 15px;
             font-weight: 700;
@@ -298,28 +486,14 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             border-radius: 11px;
             padding: 8px 6px;
         }}
-        .sky-hour-t {{
-            font-size: 10px;
-            color: @bt_fg_muted;
-        }}
-        .sky-hour-ic {{
-            font-size: 16px;
-            color: @bt_accent;
-        }}
-        .sky-hour-temp {{
-            font-size: 12px;
-            font-weight: 700;
-            color: @bt_fg;
-        }}
-        .sky-hour-rain {{
-            font-size: 9px;
-            color: @bt_blue;
-            font-weight: 600;
-        }}
+        .sky-hour-t {{ font-size: 10px; color: @bt_fg_muted; }}
+        .sky-hour-ic {{ font-size: 16px; color: @bt_accent; }}
+        .sky-hour-temp {{ font-size: 12px; font-weight: 700; color: @bt_fg; }}
+        .sky-hour-rain {{ font-size: 9px; color: @bt_blue; font-weight: 600; }}
         .sky-footer {{
             font-size: 10px;
-            color: alpha(@bt_fg_muted, 0.80);
-            padding-top: 4px;
+            color: alpha(@bt_fg_muted, 0.85);
+            padding-top: 6px;
             border-top: 1px solid alpha(@bt_border, 0.55);
         }}
         .sky-scroll scrollbar {{
@@ -354,62 +528,41 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             padding: 2px 10px 0 10px;
             border: 1px solid transparent;
         }}
-        .sky-col-lbl {{
-            font-size: 9px;
-            font-weight: 700;
-            letter-spacing: 0.03em;
-            color: @bt_fg_muted;
-        }}
-        .sky-col-min {{
-            font-size: 9px;
-            font-weight: 700;
-            letter-spacing: 0.03em;
-            color: @bt_blue;
-        }}
-        .sky-col-max {{
-            font-size: 9px;
-            font-weight: 700;
-            letter-spacing: 0.03em;
-            color: @bt_red;
-        }}
+        .sky-col-lbl {{ font-size: 9px; font-weight: 700; letter-spacing: 0.03em; color: @bt_fg_muted; }}
+        .sky-col-min {{ font-size: 9px; font-weight: 700; letter-spacing: 0.03em; color: @bt_blue; }}
+        .sky-col-max {{ font-size: 9px; font-weight: 700; letter-spacing: 0.03em; color: @bt_red; }}
         .sky-day-row {{
             background: @bt_bg_dark;
             border: 1px solid alpha(@bt_border, 0.7);
             border-radius: 10px;
             padding: 7px 10px;
         }}
-        .sky-day-name {{
-            font-size: 12px;
-            font-weight: 700;
-            color: @bt_fg;
+        .sky-day-name {{ font-size: 12px; font-weight: 700; color: @bt_fg; }}
+        .sky-day-date {{ font-size: 11px; color: @bt_fg_muted; }}
+        .sky-day-icon {{ font-size: 16px; color: @bt_accent; }}
+        .sky-day-status {{ font-size: 11px; color: @bt_fg; font-weight: 500; }}
+        .sky-day-rain {{ font-size: 11px; color: @bt_blue; font-weight: 600; }}
+        .sky-day-min {{ font-size: 12px; color: @bt_blue; font-weight: 600; }}
+        .sky-day-max {{ font-size: 12px; color: @bt_red; font-weight: 700; }}
+
+        /* Skeleton loading */
+        .sky-skel {{
+            background: @bt_surface;
+            border-radius: 6px;
+            animation: sky-pulse 1.15s ease-in-out infinite;
         }}
-        .sky-day-date {{
-            font-size: 11px;
-            color: @bt_fg_muted;
+        .sky-skel.pill {{ border-radius: 999px; }}
+        .sky-skel-chip {{
+            background: @bt_surface;
+            border-radius: 10px;
+            min-height: 30px;
+            animation: sky-pulse 1.15s ease-in-out infinite;
         }}
-        .sky-day-icon {{
-            font-size: 16px;
-            color: @bt_accent;
-        }}
-        .sky-day-status {{
-            font-size: 11px;
-            color: @bt_fg;
-            font-weight: 500;
-        }}
-        .sky-day-rain {{
-            font-size: 11px;
-            color: @bt_blue;
-            font-weight: 600;
-        }}
-        .sky-day-min {{
-            font-size: 12px;
-            color: @bt_blue;
-            font-weight: 600;
-        }}
-        .sky-day-max {{
-            font-size: 12px;
-            color: @bt_red;
-            font-weight: 700;
+        .sky-skel-hour {{
+            background: @bt_bg_dark;
+            border: 1px solid alpha(@bt_border, 0.7);
+            border-radius: 11px;
+            padding: 10px 6px;
         }}
         """
         p = Gtk.CssProvider()
@@ -426,9 +579,83 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self.card.set_size_request(520, -1)
         self.card.set_halign(Gtk.Align.END)
         self.card.set_valign(Gtk.Align.START)
-        # Logo abaixo da Waybar (height 32 + 8px folga)
         self.card.set_margin_top(40)
         self.card.set_margin_end(16)
+
+        # Header persistente (mantém o botão de atualizar e o slot da cidade)
+        self._hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._hdr_left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._hdr_left.set_hexpand(True)
+        self._refresh_btn = Gtk.Button()
+        self._refresh_btn.add_css_class("sky-refresh")
+        self._refresh_btn.set_valign(Gtk.Align.CENTER)
+        self._refresh_btn.set_tooltip_text("Atualizar dados")
+        self._refresh_btn.connect("clicked", lambda *_: self._trigger_refresh(force=True))
+        self._hdr.append(self._hdr_left)
+        self._hdr.append(self._refresh_btn)
+        self.card.append(self._hdr)
+
+        # Barra de busca de cidade persistente (não perde foco/texto durante skeleton)
+        self._search_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._search_wrap.add_css_class("sky-search-wrap")
+        self._search_wrap.set_visible(False)
+
+        srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._city_entry = Gtk.Entry()
+        self._city_entry.add_css_class("sky-search-entry")
+        self._city_entry.set_placeholder_text("Buscar cidade (ex.: Curitiba)...")
+        self._city_entry.set_hexpand(True)
+        self._city_entry.connect("changed", self._on_search_changed)
+        entry_kc = Gtk.EventControllerKey()
+        entry_kc.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        entry_kc.connect("key-pressed", self._on_entry_key_pressed)
+        self._city_entry.add_controller(entry_kc)
+
+        self._pin_btn = Gtk.Button()
+        self._pin_btn.add_css_class("sky-pin-btn")
+        self._pin_btn.set_tooltip_text("Usar localização do dispositivo")
+        self._pin_btn.set_child(make_pin_icon(15))
+        self._pin_btn.connect("clicked", lambda *_: self._do_locate_device())
+
+        search_btn = Gtk.Button(label="Buscar")
+        search_btn.add_css_class("sky-btn-sm")
+        search_btn.connect("clicked", lambda *_: self._do_search_city())
+
+        cancel_btn = Gtk.Button(label="✕")
+        cancel_btn.add_css_class("sky-btn-ghost")
+        cancel_btn.set_tooltip_text("Fechar busca")
+        cancel_btn.connect("clicked", lambda *_: self._reset_city_search())
+
+        srow.append(self._city_entry)
+        srow.append(self._pin_btn)
+        srow.append(search_btn)
+        srow.append(cancel_btn)
+        self._search_wrap.append(srow)
+
+        self._results_scroll = Gtk.ScrolledWindow()
+        self._results_scroll.add_css_class("sky-scroll")
+        self._results_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._results_scroll.set_propagate_natural_height(True)
+        self._results_scroll.set_max_content_height(132)
+        self._results_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self._results_scroll.set_child(self._results_box)
+        self._results_scroll.set_visible(False)
+        self._search_wrap.append(self._results_scroll)
+        self.card.append(self._search_wrap)
+
+        # Conteúdo rolável
+        self._scroll = Gtk.ScrolledWindow()
+        self._scroll.add_css_class("sky-scroll")
+        self._scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._scroll.set_propagate_natural_height(True)
+        self._scroll.set_max_content_height(600)
+        self.card.append(self._scroll)
+
+        # Rodapé
+        self._footer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._footer_box.add_css_class("sky-footer")
+        self._footer_box.set_hexpand(True)
+        self.card.append(self._footer_box)
 
         def on_bg_pressed(_g, _n, x: float, y: float) -> None:
             alloc = self.card.get_allocation()
@@ -451,8 +678,261 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             box.remove(child)
             child = nxt
 
+    def _notify_waybar(self) -> None:
+        if shutil.which("pkill"):
+            subprocess.run(
+                ["pkill", "-SIGRTMIN+8", "-x", "waybar"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+    # --- Busca de cidade & navegação por teclado ---
+
+    def _cancel_search_timer(self) -> None:
+        if self._search_timer_id is not None:
+            GLib.source_remove(self._search_timer_id)
+            self._search_timer_id = None
+
+    def _clear_city_results(self) -> None:
+        self._cancel_search_timer()
+        self._search_req_id += 1
+        self._result_btns = []
+        self._active_res_idx = -1
+        self._clear(self._results_box)
+        self._results_scroll.set_visible(False)
+
+    def _reset_city_search(self) -> None:
+        self._clear_city_results()
+        self._suppress_search_changed = True
+        self._city_entry.set_text("")
+        self._suppress_search_changed = False
+        self._search_open = False
+        self._search_wrap.set_visible(False)
+
+    def _toggle_city_search(self) -> None:
+        if self._search_open:
+            self._reset_city_search()
+        else:
+            self._search_open = True
+            self._search_wrap.set_visible(True)
+            self._city_entry.grab_focus()
+
+    def _set_result_msg(self, text: str) -> None:
+        self._clear(self._results_box)
+        self._result_btns = []
+        self._active_res_idx = -1
+        lbl = Gtk.Label(label=text, xalign=0)
+        lbl.add_css_class("sky-res-msg")
+        lbl.set_wrap(True)
+        self._results_box.append(lbl)
+        self._results_scroll.set_visible(True)
+
+    def _set_active_result(self, idx: int, focus_widget: bool = False) -> None:
+        if not self._result_btns:
+            self._active_res_idx = -1
+            return
+        clamped = idx % len(self._result_btns)
+        self._active_res_idx = clamped
+        for i, btn in enumerate(self._result_btns):
+            if i == clamped:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        if focus_widget:
+            self._result_btns[clamped].grab_focus()
+
+    def _clear_active_highlight(self) -> None:
+        self._active_res_idx = -1
+        for btn in self._result_btns:
+            btn.remove_css_class("active")
+
+    def _on_search_changed(self, _entry: Gtk.Entry) -> None:
+        if self._suppress_search_changed:
+            return
+        self._cancel_search_timer()
+        q = self._city_entry.get_text().strip()
+        if len(q) < 2:
+            self._clear_city_results()
+            return
+
+        def fire() -> bool:
+            self._search_timer_id = None
+            self._do_search_city()
+            return False
+
+        self._search_timer_id = GLib.timeout_add(500, fire)
+
+    def _on_entry_key_pressed(self, _ctrl, keyval: int, _keycode: int, state) -> bool:
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if keyval == Gdk.KEY_Down and self._result_btns:
+            idx = 0 if self._active_res_idx < 0 else self._active_res_idx + 1
+            self._set_active_result(idx, focus_widget=True)
+            return True
+        if keyval == Gdk.KEY_Up and self._result_btns:
+            self._set_active_result(len(self._result_btns) - 1, focus_widget=True)
+            return True
+        if keyval == Gdk.KEY_Tab and not shift and self._result_btns:
+            self._set_active_result(0, focus_widget=True)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if 0 <= self._active_res_idx < len(self._result_btns):
+                self._result_btns[self._active_res_idx].emit("clicked")
+            else:
+                self._do_search_city()
+            return True
+        return False
+
+    def _do_search_city(self) -> None:
+        self._cancel_search_timer()
+        q = self._city_entry.get_text().strip()
+        if len(q) < 2:
+            self._clear_city_results()
+            return
+        geocode_fn = getattr(WMOD, "geocode_city", None)
+        if geocode_fn is None:
+            self._set_result_msg("Busca indisponível (weather_core.py ausente).")
+            return
+        self._search_req_id += 1
+        req_id = self._search_req_id
+        self._set_result_msg("Buscando...")
+
+        def worker() -> None:
+            try:
+                items = geocode_fn(q)
+            except Exception:
+                items = []
+
+            def apply() -> bool:
+                if req_id != self._search_req_id:
+                    return False
+                self._populate_results(items)
+                return False
+
+            GLib.idle_add(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _populate_results(self, items: list[dict[str, Any]]) -> None:
+        self._clear(self._results_box)
+        self._result_btns = []
+        self._active_res_idx = -1
+        if not items:
+            self._set_result_msg("Nenhuma cidade encontrada.")
+            return
+
+        for idx, item in enumerate(items):
+            btn = Gtk.Button()
+            btn.add_css_class("sky-res-item")
+            btn.set_hexpand(True)
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            name = Gtk.Label(label=str(item.get("city", "")), xalign=0)
+            name.set_ellipsize(3)
+            lat = float(item.get("lat", 0.0))
+            lon = float(item.get("lon", 0.0))
+            coords = Gtk.Label(label=f"({lat:.2f}, {lon:.2f})", xalign=0)
+            coords.add_css_class("sky-res-coords")
+            row.append(name)
+            row.append(coords)
+            btn.set_child(row)
+
+            def make_on_click(picked: dict[str, Any]):
+                return lambda *_: self._pick_city(
+                    float(picked["lat"]), float(picked["lon"]), str(picked["city"])
+                )
+
+            btn.connect("clicked", make_on_click(item))
+
+            motion = Gtk.EventControllerMotion()
+            motion.connect("enter", lambda _m, _x, _y, i=idx: self._set_active_result(i, False))
+            btn.add_controller(motion)
+
+            focus_ctrl = Gtk.EventControllerFocus()
+            focus_ctrl.connect("enter", lambda _f, i=idx: self._set_active_result(i, False))
+            btn.add_controller(focus_ctrl)
+
+            kc = Gtk.EventControllerKey()
+            kc.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            kc.connect("key-pressed", self._on_result_key_pressed, idx)
+            btn.add_controller(kc)
+
+            self._results_box.append(btn)
+            self._result_btns.append(btn)
+
+        self._results_scroll.set_visible(True)
+
+    def _on_result_key_pressed(self, _ctrl, keyval: int, _keycode: int, state, idx: int) -> bool:
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if keyval == Gdk.KEY_Down:
+            self._set_active_result(idx + 1, focus_widget=True)
+            return True
+        if keyval == Gdk.KEY_Up:
+            if idx == 0:
+                self._clear_active_highlight()
+                self._city_entry.grab_focus()
+            else:
+                self._set_active_result(idx - 1, focus_widget=True)
+            return True
+        if keyval == Gdk.KEY_Tab and not shift and idx < len(self._result_btns) - 1:
+            self._set_active_result(idx + 1, focus_widget=True)
+            return True
+        if keyval == Gdk.KEY_Tab and shift:
+            if idx == 0:
+                self._clear_active_highlight()
+                self._city_entry.grab_focus()
+            else:
+                self._set_active_result(idx - 1, focus_widget=True)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._result_btns[idx].emit("clicked")
+            return True
+        return False
+
+    def _pick_city(self, lat: float, lon: float, city: str) -> None:
+        save_fn = getattr(WMOD, "save_config", None)
+        if save_fn is not None:
+            save_fn(lat, lon, city)
+        self._reset_city_search()
+        self._trigger_refresh(force=True)
+
+    def _do_locate_device(self) -> None:
+        if self._locating:
+            return
+        geo_fn = getattr(WMOD, "geolocate_ip", None)
+        save_fn = getattr(WMOD, "save_config", None)
+        if geo_fn is None or save_fn is None:
+            self._set_result_msg("Localização indisponível (weather_core.py ausente).")
+            return
+        self._clear_city_results()
+        self._locating = True
+        self._pin_btn.add_css_class("locating")
+        self._pin_btn.set_sensitive(False)
+        self._set_result_msg("Obtendo localização do dispositivo...")
+
+        def worker() -> None:
+            coords = geo_fn()
+
+            def done() -> bool:
+                self._locating = False
+                self._pin_btn.remove_css_class("locating")
+                self._pin_btn.set_sensitive(True)
+                if coords is None:
+                    self._set_result_msg("Não foi possível obter a localização do dispositivo.")
+                    return False
+                lat, lon, city = coords
+                save_fn(lat, lon, city)
+                self._reset_city_search()
+                self._trigger_refresh(force=True)
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # --- Refresh & Render ---
+
     def _trigger_refresh(self, force: bool = True) -> None:
-        if self.refreshing:
+        if self.refreshing and self.data is not None:
             return
         self.refreshing = True
         self._render()
@@ -461,36 +941,136 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             fresh = WMOD.fetch_weather(force=force)
             if fresh:
                 self.data = fresh
-                if shutil.which("pkill"):
-                    subprocess.run(["pkill", "-SIGRTMIN+8", "-x", "waybar"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._notify_waybar()
+            self._next_refresh_ts = time.time() + float(getattr(WMOD, "TTL_SEC", 600))
             self.refreshing = False
             GLib.idle_add(lambda: (self._render(), False)[-1])
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _update_refresh_btn(self) -> None:
+        if self.refreshing:
+            self._refresh_btn.add_css_class("spinning")
+            self._refresh_btn.set_sensitive(False)
+            self._refresh_btn.set_child(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
+        else:
+            self._refresh_btn.remove_css_class("spinning")
+            self._refresh_btn.set_sensitive(True)
+            self._refresh_btn.set_label("󰑐")
+
+    def _render_skeleton(self) -> None:
+        self._clear(self._hdr_left)
+        self._hdr_left.append(make_skel_block(30, 30, pill=True))
+        tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        tbox.set_valign(Gtk.Align.CENTER)
+        tbox.set_hexpand(True)
+        line1 = make_skel_block(180, 13)
+        line1.set_halign(Gtk.Align.START)
+        line2 = make_skel_block(220, 9)
+        line2.set_halign(Gtk.Align.START)
+        tbox.append(line1)
+        tbox.append(line2)
+        self._hdr_left.append(tbox)
+
+        self._scroll.set_max_content_height(600)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        grid.set_homogeneous(True)
+        for _ in range(4):
+            sc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.add_css_class("sky-stat")
+            sc.set_hexpand(True)
+            l1 = make_skel_block(68, 15)
+            l1.set_halign(Gtk.Align.CENTER)
+            l2 = make_skel_block(54, 10)
+            l2.set_halign(Gtk.Align.CENTER)
+            sc.append(l1)
+            sc.append(l2)
+            grid.append(sc)
+        body.append(grid)
+
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        chips.set_homogeneous(True)
+        for _ in range(4):
+            ch = Gtk.Box()
+            ch.add_css_class("sky-skel-chip")
+            ch.set_hexpand(True)
+            chips.append(ch)
+        body.append(chips)
+
+        sec = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sl = make_skel_block(108, 10)
+        sl.set_halign(Gtk.Align.START)
+        sr = make_skel_block(96, 10)
+        sr.set_halign(Gtk.Align.END)
+        sec.append(sl)
+        sec.append(sr)
+        body.append(sec)
+
+        hrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hrow.set_homogeneous(True)
+        for _ in range(6):
+            hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            hb.add_css_class("sky-skel-hour")
+            hb.set_halign(Gtk.Align.FILL)
+            h1 = make_skel_block(36, 9)
+            h1.set_halign(Gtk.Align.CENTER)
+            h2 = make_skel_block(18, 18, pill=True)
+            h2.set_halign(Gtk.Align.CENTER)
+            h3 = make_skel_block(28, 12)
+            h3.set_halign(Gtk.Align.CENTER)
+            hb.append(h1)
+            hb.append(h2)
+            hb.append(h3)
+            hrow.append(hb)
+        body.append(hrow)
+
+        self._scroll.set_child(body)
+
+        self._clear(self._footer_box)
+        fl = make_skel_block(240, 10)
+        fl.set_halign(Gtk.Align.CENTER)
+        self._footer_box.append(fl)
+
     def _render(self) -> None:
-        self._clear(self.card)
-        d = self.data
-        if not d:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            msg = "Carregando previsão do tempo..." if self.refreshing else "Sem dados de clima. Verifique sua conexão ou ~/.config/sky-panel/weather.json."
-            lbl = Gtk.Label(label=msg, xalign=0)
-            lbl.add_css_class("sky-title")
-            lbl.set_wrap(True)
-            lbl.set_hexpand(True)
-            row.append(lbl)
-            rbtn = Gtk.Button(label="󰑐")
-            rbtn.add_css_class("sky-refresh")
-            rbtn.set_valign(Gtk.Align.CENTER)
-            rbtn.set_sensitive(not self.refreshing)
-            rbtn.set_tooltip_text("Tentar novamente")
-            rbtn.connect("clicked", lambda *_: self._trigger_refresh(force=True))
-            row.append(rbtn)
-            self.card.append(row)
+        self._update_refresh_btn()
+        if self.refreshing:
+            self._render_skeleton()
             return
 
-        # Header: Cidade - Estado - Situação
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        d = self.data
+        self._clear(self._hdr_left)
+        if not d:
+            hic = Gtk.Label(label="󰖐")
+            hic.add_css_class("sky-header-icon")
+            tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tbox.set_hexpand(True)
+            city_btn = Gtk.Button(label="Sem dados de clima")
+            city_btn.add_css_class("sky-city-btn")
+            city_btn.set_halign(Gtk.Align.START)
+            city_btn.set_tooltip_text("Clique para escolher a cidade")
+            city_btn.connect("clicked", lambda *_: self._toggle_city_search())
+            sub = Gtk.Label(label="Clique acima para escolher a cidade ou atualize.", xalign=0)
+            sub.add_css_class("sky-range")
+            tbox.append(city_btn)
+            tbox.append(sub)
+            self._hdr_left.append(hic)
+            self._hdr_left.append(tbox)
+
+            empty = Gtk.Label(label="Verifique sua conexão e tente novamente.", xalign=0.5)
+            empty.add_css_class("sky-range")
+            empty.set_margin_top(24)
+            empty.set_margin_bottom(24)
+            self._scroll.set_child(empty)
+
+            self._clear(self._footer_box)
+            fl = Gtk.Label(label="Fonte: Open-Meteo", xalign=0.5)
+            fl.set_hexpand(True)
+            self._footer_box.append(fl)
+            return
+
+        # Header: ícone + cidade clicável (abre busca) + subtexto
         hic = Gtk.Label(label=str(d.get("icon", "󰖐")))
         hic.add_css_class("sky-header-icon")
         hic.add_css_class(str(d.get("css_class", "cloudy")))
@@ -498,54 +1078,47 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
 
         tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         tbox.set_hexpand(True)
-        title = Gtk.Label(label=f"{d.get('city', 'Local')}  •  {d.get('status', '—')}", xalign=0)
-        title.add_css_class("sky-title")
+        city_btn = Gtk.Button(label=f"{d.get('city', 'Local')}  •  {d.get('status', '—')}")
+        city_btn.add_css_class("sky-city-btn")
+        city_btn.set_halign(Gtk.Align.START)
+        city_btn.set_tooltip_text("Clique para trocar a cidade")
+        city_btn.connect("clicked", lambda *_: self._toggle_city_search())
         sub = Gtk.Label(
             label=f"Mín {d.get('temp_min', '—')}°C  •  Máx {d.get('temp_max', '—')}°C  •  Altitude {d.get('elevation_m', 0)} m",
             xalign=0,
         )
         sub.add_css_class("sky-range")
-        tbox.append(title)
+        tbox.append(city_btn)
         tbox.append(sub)
+        self._hdr_left.append(hic)
+        self._hdr_left.append(tbox)
 
-        rbtn = Gtk.Button()
-        rbtn.add_css_class("sky-refresh")
-        rbtn.set_valign(Gtk.Align.CENTER)
-        rbtn.set_tooltip_text("Atualizar dados")
-        if self.refreshing:
-            rbtn.add_css_class("spinning")
-            rbtn.set_sensitive(False)
-            rbtn.set_child(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
-        else:
-            rbtn.set_label("󰑐")
-        rbtn.connect("clicked", lambda *_: self._trigger_refresh(force=True))
-
-        hdr.append(hic)
-        hdr.append(tbox)
-        hdr.append(rbtn)
-        self.card.append(hdr)
-
-        # Área central rolável mantém exatamente a altura do painel recolhido mesmo ao expandir os 7 dias
-        scroll = Gtk.ScrolledWindow()
-        scroll.add_css_class("sky-scroll")
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_propagate_natural_height(True)
         if self.show_7days and self._collapsed_body_h > 0:
-            scroll.set_max_content_height(self._collapsed_body_h)
+            self._scroll.set_max_content_height(self._collapsed_body_h)
         elif self.show_7days:
-            scroll.set_max_content_height(260)
+            self._scroll.set_max_content_height(260)
         else:
-            scroll.set_max_content_height(600)
-        self._scroll = scroll
+            self._scroll.set_max_content_height(600)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
         # 4 cards principais
         grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         grid.set_homogeneous(True)
         cls_cond = str(d.get("css_class", ""))
-        cond_ic_cls = "warm" if cls_cond == "clear-day" else ("rain" if cls_cond in ("rain", "clear-night") else ("storm" if cls_cond == "storm" else ""))
+        cond_ic_cls = (
+            "warm"
+            if cls_cond == "clear-day"
+            else ("rain" if cls_cond in ("rain", "clear-night") else ("storm" if cls_cond == "storm" else ""))
+        )
         grid.append(make_stat_tile("󰔏", f"{d.get('temp', '—')}°C", "Temperatura", "warm" if int(d.get("temp", 25)) >= 28 else ""))
-        grid.append(make_stat_tile("󰈸" if int(d.get("feels_like", 0)) >= 28 else "󰔏", f"{d.get('feels_like', '—')}°C", "Sensação térmica", "warm" if int(d.get("feels_like", 25)) >= 28 else ""))
+        grid.append(
+            make_stat_tile(
+                "󰈸" if int(d.get("feels_like", 0)) >= 28 else "󰔏",
+                f"{d.get('feels_like', '—')}°C",
+                "Sensação térmica",
+                "warm" if int(d.get("feels_like", 25)) >= 28 else "",
+            )
+        )
         grid.append(make_stat_tile(str(d.get("icon", "󰖐")), str(d.get("status_short", d.get("status", "—"))), "Situação", cond_ic_cls))
         grid.append(make_stat_tile("󰖗", f"{d.get('rain_prob', 0)}%", "Chance de chuva", "rain"))
         body.append(grid)
@@ -563,7 +1136,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         daily = d.get("daily") or []
 
         def on_toggle_days(*_a) -> None:
-            if not self.show_7days and self._scroll is not None:
+            if not self.show_7days:
                 h = self._scroll.get_height()
                 if h > 100:
                     self._collapsed_body_h = h
@@ -698,14 +1271,13 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
                 dlist.append(row)
             body.append(dlist)
 
-        scroll.set_child(body)
-        self.card.append(scroll)
+        self._scroll.set_child(body)
 
         if self._pending_scroll_to_days and days_anchor is not None:
             self._pending_scroll_to_days = False
 
             def scroll_to_days() -> bool:
-                vadj = scroll.get_vadjustment()
+                vadj = self._scroll.get_vadjustment()
                 if vadj is not None:
                     alloc = days_anchor.get_allocation()
                     target = max(0.0, float(alloc.y) - 4.0)
@@ -714,15 +1286,21 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
 
             GLib.timeout_add(40, scroll_to_days)
 
+        ttl_min = max(1, int(getattr(WMOD, "TTL_SEC", 600)) // 60)
+        next_txt = f"  •  Próx. {format_next_refresh(self._next_refresh_ts)} ({ttl_min} min)"
+        self._clear(self._footer_box)
         foot = Gtk.Label(
-            label=f"Fonte: {d.get('source', 'Open-Meteo')}  •  Atualizado às {d.get('updated_at', '—')}",
+            label=f"Fonte: {d.get('source', 'Open-Meteo')}  •  Atualizado às {d.get('updated_at', '—')}{next_txt}",
             xalign=0.5,
         )
-        foot.add_css_class("sky-footer")
-        self.card.append(foot)
+        foot.set_hexpand(True)
+        self._footer_box.append(foot)
 
     def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state) -> bool:
         if keyval == Gdk.KEY_Escape:
+            if self._search_open:
+                self._reset_city_search()
+                return True
             self.close()
             return True
         return False
