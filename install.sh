@@ -252,7 +252,7 @@ echo "  - $BIN_DIR/weather_core.py"
 echo "  - $BIN_DIR/waybar-weather"
 echo "  - $BIN_DIR/sky-panel"
 echo "  - $BIN_DIR/sky-panel-tray"
-echo "  - $ICONS_DST (19 SVGs)"
+echo "  - $ICONS_DST (20 SVGs)"
 echo
 if [ "${#MISSING_REQUIRED[@]}" -gt 0 ]; then
     echo "Atenção: instale as dependências obrigatórias listadas acima antes de abrir o sky-panel."

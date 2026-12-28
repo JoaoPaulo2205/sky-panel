@@ -238,7 +238,13 @@ class SkyPanelTray:
         if not d:
             return "Sky Panel", f"Sem dados de clima • Próx. {nxt}"
         title = f"{d.get('city', 'Local')} • {d.get('temp', '--')}°C"
+        alerts = d.get("alerts") or []
+        alert_line = ""
+        if alerts:
+            top = alerts[0]
+            alert_line = f"⚠ INMET ({top.get('severity', 'Alerta')}): {top.get('title', 'Aviso')}\n"
         body = (
+            f"{alert_line}"
             f"{d.get('status', '—')} (sensação {d.get('feels_like', '—')}°C)\n"
             f"Mín {d.get('temp_min', '—')}°C / Máx {d.get('temp_max', '—')}°C • Chuva {d.get('rain_prob', 0)}%\n"
             f"Atualizado {d.get('updated_at', '—')} • Próx. {nxt}"

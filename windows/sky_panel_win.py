@@ -375,7 +375,12 @@ class SkyPanelController:
         temp = d.get("temp", "--")
         upd = str(d.get("updated_at", "--:--"))
         nxt = format_next_refresh(self._next_refresh_ts)
-        txt = f"{city} • {temp}°C\nAtualizado {upd} • Próx. {nxt}"
+        alerts = d.get("alerts") or []
+        if alerts:
+            top = alerts[0]
+            txt = f"{city} • {temp}°C\n⚠ {top.get('title', 'Alerta')} • Próx. {nxt}"
+        else:
+            txt = f"{city} • {temp}°C\nAtualizado {upd} • Próx. {nxt}"
         return txt[:127]
 
     def update_tray(self) -> None:

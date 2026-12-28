@@ -337,6 +337,7 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self._result_btns: list[Gtk.Button] = []
         self._active_res_idx = -1
         self._suppress_search_changed = False
+        self._expanded_alerts: set[str] = set()
 
         if Gtk4LayerShell is not None and Gtk4LayerShell.is_supported():
             Gtk4LayerShell.init_for_window(self)
@@ -361,7 +362,11 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         self.add_controller(kc)
 
         daily_cache = self.data.get("daily") if self.data else None
-        if WMOD.load_cache(ignore_ttl=False) is None or not (daily_cache and daily_cache[0].get("status_short")):
+        if (
+            WMOD.load_cache(ignore_ttl=False) is None
+            or not (daily_cache and daily_cache[0].get("status_short"))
+            or (self.data is not None and "alerts" not in self.data)
+        ):
             self._trigger_refresh(force=True)
 
     def _load_styles(self) -> None:
@@ -537,6 +542,52 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
             color: @bt_fg_muted;
             font-size: 11px;
             padding: 3px 4px;
+        }}
+        .sky-alert-btn {{
+            background: alpha(@bt_yellow, 0.12);
+            color: @bt_fg;
+            border: 1px solid alpha(@bt_yellow, 0.42);
+            border-left: 3px solid @bt_yellow;
+            border-radius: 10px;
+            padding: 7px 10px;
+            min-height: 0;
+            box-shadow: none;
+        }}
+        .sky-alert-btn:hover {{
+            background: alpha(@bt_yellow, 0.18);
+        }}
+        .sky-alert-btn.lvl-2 {{
+            background: alpha(#f97316, 0.14);
+            border-color: alpha(#f97316, 0.45);
+            border-left-color: #f97316;
+        }}
+        .sky-alert-btn.lvl-2:hover {{
+            background: alpha(#f97316, 0.21);
+        }}
+        .sky-alert-btn.lvl-3 {{
+            background: alpha(@bt_red, 0.15);
+            border-color: alpha(@bt_red, 0.50);
+            border-left-color: @bt_red;
+        }}
+        .sky-alert-btn.lvl-3:hover {{
+            background: alpha(@bt_red, 0.22);
+        }}
+        .sky-alert-ic {{ color: @bt_yellow; }}
+        .sky-alert-ic.lvl-2 {{ color: #fb923c; }}
+        .sky-alert-ic.lvl-3 {{ color: @bt_red; }}
+        .sky-alert-title {{
+            font-size: 11.5px;
+            font-weight: 700;
+            color: @bt_fg;
+        }}
+        .sky-alert-sub {{
+            font-size: 10px;
+            color: @bt_fg_muted;
+        }}
+        .sky-alert-detail {{
+            font-size: 10.5px;
+            color: @bt_fg;
+            padding-top: 4px;
         }}
         .sky-stat {{
             background: @bt_bg_dark;
@@ -1205,6 +1256,77 @@ class SkyPanelWindow(Gtk.ApplicationWindow):
         else:
             self._scroll.set_max_content_height(600)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        # Alertas oficiais INMET (Brasil) — ocultos quando não há avisos
+        alerts = d.get("alerts") or []
+        if alerts:
+            abox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            for al in alerts[:3]:
+                aid = str(al.get("id") or al.get("title") or "")
+                lvl = int(al.get("severity_level") or 1)
+                lvl_cls = "lvl-3" if lvl >= 3 else ("lvl-2" if lvl == 2 else "lvl-1")
+                expanded = aid in self._expanded_alerts
+
+                btn = Gtk.Button()
+                btn.add_css_class("sky-alert-btn")
+                btn.add_css_class(lvl_cls)
+                btn.set_hexpand(True)
+
+                outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                outer.set_hexpand(True)
+                head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                aic = make_svg_icon("alert", size=16, fallback_glyph="󰀪", css_cls="sky-alert-ic")
+                aic.add_css_class(lvl_cls)
+                tcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                tcol.set_hexpand(True)
+                sev = str(al.get("severity") or "Alerta")
+                title = str(al.get("title") or "Aviso meteorológico")
+                at = Gtk.Label(label=f"{sev}: {title}", xalign=0)
+                at.add_css_class("sky-alert-title")
+                at.set_ellipsize(3)
+                when = (
+                    f"Início {al['start']}" if (al.get("upcoming") and al.get("start"))
+                    else (f"Até {al['end']}" if al.get("end") else "")
+                )
+                sub_parts = ["INMET", when] if when else ["INMET"]
+                sub_lbl = Gtk.Label(label=" • ".join(sub_parts), xalign=0)
+                sub_lbl.add_css_class("sky-alert-sub")
+                tcol.append(at)
+                tcol.append(sub_lbl)
+                caret = Gtk.Label(label="▾" if expanded else "▸")
+                caret.add_css_class("sky-alert-sub")
+                head.append(aic)
+                head.append(tcol)
+                head.append(caret)
+                outer.append(head)
+
+                if expanded:
+                    lines = []
+                    for r in (al.get("risks") or [])[:2]:
+                        lines.append(f"• {r}")
+                    for ins in (al.get("instructions") or [])[:2]:
+                        lines.append(f"• {ins}")
+                    if lines:
+                        dl = Gtk.Label(label="\n".join(lines), xalign=0)
+                        dl.add_css_class("sky-alert-detail")
+                        dl.set_wrap(True)
+                        dl.set_max_width_chars(58)
+                        outer.append(dl)
+
+                btn.set_child(outer)
+
+                def make_toggle(alert_id: str):
+                    def _on_click(*_a) -> None:
+                        if alert_id in self._expanded_alerts:
+                            self._expanded_alerts.remove(alert_id)
+                        else:
+                            self._expanded_alerts.add(alert_id)
+                        self._render()
+                    return _on_click
+
+                btn.connect("clicked", make_toggle(aid))
+                abox.append(btn)
+            body.append(abox)
 
         # 4 cards principais
         grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

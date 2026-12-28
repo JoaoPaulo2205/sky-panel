@@ -51,9 +51,10 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
   - 4 cards principais: Temperatura, Sensação térmica, Situação e Chance de chuva.
   - Chips compactos: Umidade, Vento, Índice UV máximo e Nascer/Pôr do sol.
   - Previsão das **próximas 6 horas** e **próximos 7 dias** expansível/recolhível dentro de área rolável.
+- **Alertas oficiais INMET (Brasil, opcional):** consulta `apiprevmet3.inmet.gov.br/avisos/ativos` (sem API key, cache de 15 min) via ponto-em-polígono GeoJSON puro em Python — zero chamadas fora do Brasil. Exibe banner expansível colorido (amarelo / laranja / vermelho) com riscos e instruções no Linux e no Windows, além de aviso na Waybar e na bandeja.
 - **Linux (Waybar):** ícones WMO Nerd Font dinâmicos dia/noite na barra (`waybar-weather`) e tooltip detalhado.
-- **Linux (painel + bandeja universal):** **19 ícones SVG próprios** no painel GTK4 (sem exigir Nerd Font), tema CSS dinâmico (`@bt_*`), busca de cidade com debounce (`500ms`), botão pinpoint (IP), navegação por teclado (`↑`/`↓`/`Tab`/`Enter`), skeleton loading, previsão de próxima atualização no rodapé e **`sky-panel-tray`** (D-Bus `StatusNotifierItem` com badge de temperatura) para KDE Plasma, XFCE, Cinnamon, Polybar e GNOME (extensão AppIndicator).
-- **Windows:** **19 ícones SVG próprios** em `assets/icons/` (sem exigir Nerd Font), badge de temperatura na bandeja do sistema, tema claro/escuro automático do Windows (`AppsUseLightTheme`), busca de cidade com debounce (`500ms`), botão pinpoint, navegação por teclado, skeleton loading e auto-atualização com tela animada.
+- **Linux (painel + bandeja universal):** **20 ícones SVG próprios** no painel GTK4 (sem exigir Nerd Font), tema CSS dinâmico (`@bt_*`), busca de cidade com debounce (`500ms`), botão pinpoint (IP), navegação por teclado (`↑`/`↓`/`Tab`/`Enter`), skeleton loading, previsão de próxima atualização no rodapé e **`sky-panel-tray`** (D-Bus `StatusNotifierItem` com badge de temperatura) para KDE Plasma, XFCE, Cinnamon, Polybar e GNOME (extensão AppIndicator).
+- **Windows:** **20 ícones SVG próprios** em `assets/icons/` (sem exigir Nerd Font), badge de temperatura na bandeja do sistema, tema claro/escuro automático do Windows (`AppsUseLightTheme`), busca de cidade com debounce (`500ms`), botão pinpoint, navegação por teclado, skeleton loading e auto-atualização com tela animada.
 
 ---
 
@@ -62,7 +63,7 @@ Plugin leve de clima com módulo para barra de status (Linux/Waybar), ícone na 
 ```text
 sky-panel/
 ├── assets/
-│   ├── icons/                # 19 ícones SVG minimalistas (usados no cliente Windows)
+│   ├── icons/                # 20 ícones SVG minimalistas (compartilhados entre Linux e Windows)
 │   └── screenshots/          # Capturas de tela exibidas no README
 ├── bin/
 │   ├── weather_core.py       # Núcleo multiplataforma (Open-Meteo, WMO, cache, geocoding)
@@ -281,6 +282,7 @@ Críticas, sugestões, relatos de bug e correções são muito bem-vindos! Abra 
 ## Créditos e dados
 
 - Dados meteorológicos: [Open-Meteo](https://open-meteo.com/) (ECMWF, ICON e GFS) e Open-Meteo Geocoding API.
+- Alertas meteorológicos severos (Brasil): [INMET — Alert-AS](https://portal.inmet.gov.br/) (`apiprevmet3.inmet.gov.br/avisos/ativos`).
 - Geolocalização de fallback (IP): [ipapi.co](https://ipapi.co/), [ipwho.is](https://ipwho.is/) e [ip-api.com](https://ip-api.com/).
 - Geocodificação reversa (coordenadas → cidade): [BigDataCloud](https://www.bigdatacloud.com/).
 

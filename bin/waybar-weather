@@ -37,13 +37,22 @@ def main() -> int:
             print(json.dumps({"text": "󰖐 --°C", "tooltip": "Sem dados de clima", "class": "cloudy"}, ensure_ascii=False))
         return 0
 
+    alerts = data.get("alerts") or []
+    alert_badge = "  󰀪" if alerts else ""
     rain_badge = f"  󰖗 {data['rain_prob']}%" if (data.get("precip_mm", 0) > 0 or data.get("rain_prob", 0) >= 40) else ""
-    text = f"{data['icon']}  {data['temp']}°C{rain_badge}"
+    text = f"{data['icon']}  {data['temp']}°C{rain_badge}{alert_badge}"
     if plain:
         print(text)
         return 0
+    alert_lines = ""
+    if alerts:
+        top = alerts[0]
+        until = f" (até {top['end']})" if top.get("end") else ""
+        extra = f" (+{len(alerts) - 1})" if len(alerts) > 1 else ""
+        alert_lines = f"󰀪 INMET ({top.get('severity', 'Alerta')}): {top.get('title', 'Aviso')}{until}{extra}\n"
     tooltip = (
         f"{data['city']} • {data['status']}\n"
+        f"{alert_lines}"
         f"Temperatura: {data['temp']}°C  (sensação {data['feels_like']}°C)\n"
         f"Mín / Máx: {data['temp_min']}°C / {data['temp_max']}°C\n"
         f"Chance de chuva (3h): {data['rain_prob']}%\n"

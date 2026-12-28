@@ -15,6 +15,9 @@ from typing import Any
 
 APP_DIR_NAME = "sky-panel"
 TTL_SEC = 600  # 10 min
+INMET_TTL_SEC = 900  # 15 min
+INMET_ALERTS_URL = "https://apiprevmet3.inmet.gov.br/avisos/ativos"
+_BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
 
 # WMO code -> (label_pt, nerd_day, nerd_night, svg_day, svg_night, css_class)
 WMO_MAP: dict[int, tuple[str, str, str, str, str, str]] = {
@@ -92,6 +95,10 @@ def get_cache_path() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         return base / APP_DIR_NAME / "weather-data.json"
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "weather-data.json"
+
+
+def get_inmet_cache_path() -> Path:
+    return get_cache_path().with_name("inmet-alerts.json")
 
 
 def decode_wmo(code: int, is_day: bool) -> tuple[str, str, str, str, str]:
@@ -252,6 +259,192 @@ def save_cache(data: dict[str, Any]) -> None:
         pass
 
 
+def _in_brazil_bbox(lat: float, lon: float) -> bool:
+    return (-34.5 <= lat <= 5.5) and (-74.5 <= lon <= -32.0)
+
+
+def _point_in_ring(lon: float, lat: float, ring: list[Any]) -> bool:
+    n = len(ring)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(ring[i][0]), float(ring[i][1])
+        xj, yj = float(ring[j][0]), float(ring[j][1])
+        if ((yi > lat) != (yj > lat)) and (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _point_in_geojson(lat: float, lon: float, geom: dict[str, Any]) -> bool:
+    gtype = geom.get("type")
+    coords = geom.get("coordinates")
+    if not isinstance(coords, list):
+        return False
+    if gtype == "Polygon" and coords:
+        if not _point_in_ring(lon, lat, coords[0]):
+            return False
+        return not any(_point_in_ring(lon, lat, hole) for hole in coords[1:])
+    if gtype == "MultiPolygon":
+        for poly in coords:
+            if isinstance(poly, list) and poly and _point_in_ring(lon, lat, poly[0]):
+                if not any(_point_in_ring(lon, lat, hole) for hole in poly[1:]):
+                    return True
+    return False
+
+
+def _parse_inmet_dt(raw: str) -> dt.datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return dt.datetime.strptime(s, fmt).replace(tzinfo=_BRT_TZ)
+        except ValueError:
+            continue
+    return None
+
+
+def _inmet_severity_level(id_sev: Any, label: str) -> int:
+    try:
+        num = int(id_sev)
+        if num >= 8:
+            return 3
+        if num == 7:
+            return 2
+        if num == 6:
+            return 1
+    except (TypeError, ValueError):
+        pass
+    low = label.lower()
+    if "grande perigo" in low:
+        return 3
+    if "perigo" in low and "potencial" not in low:
+        return 2
+    return 1
+
+
+def _compact_inmet_items(raw_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    by_aviso: dict[str, dict[str, Any]] = {}
+    for bucket in ("hoje", "futuro"):
+        for item in raw_payload.get(bucket) or []:
+            if not isinstance(item, dict) or item.get("encerrado"):
+                continue
+            pol = item.get("poligono")
+            if isinstance(pol, str):
+                try:
+                    pol = json.loads(pol)
+                except Exception:
+                    continue
+            if not isinstance(pol, dict) or pol.get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            aviso_id = str(item.get("id_aviso") or item.get("id") or "")
+            seq = int(item.get("id_sequencia") or 0)
+            prev = by_aviso.get(aviso_id)
+            if prev is not None and prev.get("seq", -1) >= seq:
+                continue
+            title = str(item.get("descricao") or "Alerta meteorológico").strip()
+            sev_label = str(item.get("severidade") or "Perigo Potencial").strip()
+            by_aviso[aviso_id] = {
+                "id": aviso_id or str(item.get("id") or ""),
+                "seq": seq,
+                "title": title,
+                "severity": sev_label,
+                "severity_level": _inmet_severity_level(item.get("id_severidade"), sev_label),
+                "color": str(item.get("aviso_cor") or "").strip(),
+                "start": str(item.get("inicio") or "").strip(),
+                "end": str(item.get("fim") or "").strip(),
+                "risks": [str(x).strip() for x in (item.get("riscos") or []) if str(x).strip()][:3],
+                "instructions": [str(x).strip() for x in (item.get("instrucoes") or []) if str(x).strip()][:3],
+                "poligono": pol,
+            }
+    return list(by_aviso.values())
+
+
+def _load_inmet_cache(ignore_ttl: bool = False) -> list[dict[str, Any]] | None:
+    cp = get_inmet_cache_path()
+    if not cp.is_file():
+        return None
+    try:
+        if not ignore_ttl and (time.time() - cp.stat().st_mtime) >= INMET_TTL_SEC:
+            return None
+        data = json.loads(cp.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+def _save_inmet_cache(items: list[dict[str, Any]]) -> None:
+    cp = get_inmet_cache_path()
+    try:
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cp.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+        _atomic_replace(tmp, cp)
+    except Exception:
+        pass
+
+
+def fetch_inmet_alerts(lat: float, lon: float, force: bool = False) -> list[dict[str, Any]]:
+    """Retorna até 3 avisos oficiais ativos (ou próximas 24h) do INMET para (lat, lon) no Brasil."""
+    if not _in_brazil_bbox(lat, lon):
+        return []
+    items = None if force else _load_inmet_cache(ignore_ttl=False)
+    if items is None:
+        try:
+            req = urllib.request.Request(
+                INMET_ALERTS_URL,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; sky-panel/1.1)"},
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as r:
+                raw = json.loads(r.read().decode("utf-8"))
+            if isinstance(raw, dict):
+                items = _compact_inmet_items(raw)
+                _save_inmet_cache(items)
+        except Exception:
+            items = _load_inmet_cache(ignore_ttl=True)
+    if not items:
+        return []
+
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    horizon = now_utc + dt.timedelta(hours=24)
+    matched: list[dict[str, Any]] = []
+    for it in items:
+        try:
+            pol = it.get("poligono")
+            if not isinstance(pol, dict) or not _point_in_geojson(lat, lon, pol):
+                continue
+            start_dt = _parse_inmet_dt(it.get("start", ""))
+            end_dt = _parse_inmet_dt(it.get("end", ""))
+            if end_dt is not None and now_utc > end_dt:
+                continue
+            if start_dt is not None and start_dt > horizon:
+                continue
+            upcoming = bool(start_dt is not None and start_dt > now_utc)
+            end_lbl = end_dt.strftime("%d/%m %H:%M") if end_dt else ""
+            start_lbl = start_dt.strftime("%d/%m %H:%M") if start_dt else ""
+            matched.append({
+                "id": str(it.get("id") or ""),
+                "title": str(it.get("title") or "Alerta meteorológico"),
+                "severity": str(it.get("severity") or "Perigo Potencial"),
+                "severity_level": int(it.get("severity_level") or 1),
+                "color": str(it.get("color") or ""),
+                "start": start_lbl,
+                "end": end_lbl,
+                "upcoming": upcoming,
+                "risks": list(it.get("risks") or []),
+                "instructions": list(it.get("instructions") or []),
+                "source": "INMET",
+            })
+        except Exception:
+            continue
+
+    matched.sort(key=lambda a: (a["severity_level"], not a["upcoming"], a["end"]), reverse=True)
+    return matched[:3]
+
+
 def fetch_weather(force: bool = False) -> dict[str, Any] | None:
     if not force:
         cached = load_cache(ignore_ttl=False)
@@ -347,6 +540,11 @@ def fetch_weather(force: bool = False) -> dict[str, Any] | None:
                 "rain_prob": int(d_rain[i] or 0) if i < len(d_rain) else 0,
             })
 
+        try:
+            alerts = fetch_inmet_alerts(lat, lon, force=force)
+        except Exception:
+            alerts = []
+
         data = {
             "city": city,
             "temp": temp,
@@ -371,6 +569,7 @@ def fetch_weather(force: bool = False) -> dict[str, Any] | None:
             "css_class": css_cls,
             "hourly": hours_out,
             "daily": daily_out,
+            "alerts": alerts,
             "source": "Open-Meteo (ECMWF / ICON / GFS)",
             "updated_at": dt.datetime.now().strftime("%H:%M"),
             "elevation_m": round(float(raw.get("elevation", 0))),

@@ -192,6 +192,55 @@
     background: rgba(166, 173, 200, 0.35);
     border-radius: 999px;
   }
+
+  .alerts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .alert-item {
+    width: 100%;
+    text-align: left;
+    border-radius: 10px;
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: rgba(234, 179, 8, 0.12);
+    border: 1px solid rgba(234, 179, 8, 0.38);
+    border-left: 3px solid #eab308;
+    color: var(--fg);
+  }
+  .alert-item:hover { background: rgba(234, 179, 8, 0.18); }
+  .alert-item.lvl-2 {
+    background: rgba(249, 115, 22, 0.13);
+    border-color: rgba(249, 115, 22, 0.42);
+    border-left-color: #f97316;
+  }
+  .alert-item.lvl-2:hover { background: rgba(249, 115, 22, 0.20); }
+  .alert-item.lvl-3 {
+    background: rgba(243, 139, 168, 0.14);
+    border-color: rgba(243, 139, 168, 0.48);
+    border-left-color: var(--red);
+  }
+  .alert-item.lvl-3:hover { background: rgba(243, 139, 168, 0.22); }
+  .alert-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .alert-ic { width: 16px; height: 16px; flex-shrink: 0; color: #eab308; }
+  .alert-item.lvl-2 .alert-ic { color: #fb923c; }
+  .alert-item.lvl-3 .alert-ic { color: var(--red); }
+  :root[data-theme="light"] .alert-ic { color: #a16207; }
+  :root[data-theme="light"] .alert-item.lvl-2 .alert-ic { color: #c2410c; }
+  :root[data-theme="light"] .alert-item.lvl-3 .alert-ic { color: #b91c1c; }
+  .alert-txt { flex: 1; min-width: 0; }
+  .alert-title { font-size: 11.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .alert-sub { font-size: 10px; color: var(--fg-muted); }
+  .alert-detail { font-size: 10.5px; line-height: 1.4; color: var(--fg); padding-top: 3px; }
+  .alert-detail div + div { margin-top: 3px; }
   .grid4 {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -658,6 +707,7 @@
   let locating = false;
   let UPDATE_STATE = null;
   let activeResIdx = -1;
+  const EXPANDED_ALERTS = new Set();
 
   function esc(str) {
     return String(str ?? "").replace(/[&<>"']/g, c => ({
@@ -831,7 +881,37 @@
     const feelsHot = Number(DATA.feels_like) >= 28;
     const condStatCls = condCls === "clear-day" ? "warm" : (condCls === "storm" ? "storm" : ((condCls === "rain" || condCls === "clear-night") ? "rain" : ""));
 
-    let html = `
+    const alerts = Array.isArray(DATA.alerts) ? DATA.alerts.slice(0, 3) : [];
+    let alertsHtml = "";
+    if (alerts.length) {
+      alertsHtml = `<div class="alerts">` + alerts.map(al => {
+        const aid = String(al.id || al.title || "");
+        const lvl = Number(al.severity_level || 1);
+        const lvlCls = lvl >= 3 ? "lvl-3" : (lvl === 2 ? "lvl-2" : "lvl-1");
+        const expanded = EXPANDED_ALERTS.has(aid);
+        const when = (al.upcoming && al.start) ? `Início ${al.start}` : (al.end ? `Até ${al.end}` : "");
+        const sub = when ? `INMET • ${when}` : "INMET";
+        const detailLines = [
+          ...(Array.isArray(al.risks) ? al.risks.slice(0, 2) : []),
+          ...(Array.isArray(al.instructions) ? al.instructions.slice(0, 2) : []),
+        ].filter(Boolean);
+        return `
+          <button type="button" class="alert-item ${lvlCls}" data-alert-id="${esc(aid)}">
+            <div class="alert-head">
+              <span class="alert-ic">${icon("alert")}</span>
+              <div class="alert-txt">
+                <div class="alert-title">${esc(al.severity || "Alerta")}: ${esc(al.title || "Aviso meteorológico")}</div>
+                <div class="alert-sub">${esc(sub)}</div>
+              </div>
+              <span class="alert-sub">${expanded ? "▾" : "▸"}</span>
+            </div>
+            ${expanded && detailLines.length ? `<div class="alert-detail">${detailLines.map(l => `<div>• ${esc(l)}</div>`).join("")}</div>` : ""}
+          </button>
+        `;
+      }).join("") + `</div>`;
+    }
+
+    let html = alertsHtml + `
       <div class="grid4">
         <div class="stat">
           <div class="stat-top"><span class="stat-ic ${tempCls}">${icon("thermo")}</span><span class="stat-val">${esc(DATA.temp)}°C</span></div>
@@ -902,6 +982,14 @@
     }
 
     scroll.innerHTML = html;
+    scroll.querySelectorAll(".alert-item").forEach(btn => {
+      btn.onclick = () => {
+        const aid = btn.dataset.alertId || "";
+        if (EXPANDED_ALERTS.has(aid)) EXPANDED_ALERTS.delete(aid);
+        else EXPANDED_ALERTS.add(aid);
+        render();
+      };
+    });
     const nextTxt = NEXT_REFRESH ? `  •  Próx. ${NEXT_REFRESH} (${TTL_MIN} min)` : "";
     footer.textContent = `Fonte: ${DATA.source || "Open-Meteo"}  •  Atualizado às ${DATA.updated_at || "—"}${nextTxt}`;
 
