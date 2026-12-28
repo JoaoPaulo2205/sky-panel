@@ -1,0 +1,54 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag existente para anexar o sky-panel.exe (opcional)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sky-panel.exe
+        shell: pwsh
+        run: |
+          .\windows\build.ps1
+          if (-not (Test-Path "dist\sky-panel.exe")) {
+            throw "Falha ao gerar dist\sky-panel.exe"
+          }
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-panel-windows
+          path: dist/sky-panel.exe
+
+      - name: Attach sky-panel.exe to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          gh release view $TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $TAG --title "Sky Panel $TAG" --generate-notes
+          }
+          gh release upload $TAG "dist\sky-panel.exe" --clobber
