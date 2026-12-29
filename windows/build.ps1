@@ -10,6 +10,9 @@ $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..")
 Write-Host "Instalando dependencias..."
 python -m pip install --upgrade pip
 python -m pip install -r (Join-Path $ScriptDir "requirements.txt") pyinstaller
+if ($LASTEXITCODE -ne 0) {
+    throw "Falha ao instalar dependencias de build (pip retornou codigo $LASTEXITCODE)."
+}
 
 Write-Host "Gerando sky-panel.exe..."
 Push-Location $RepoRoot
@@ -26,6 +29,9 @@ try {
         --add-data "assets/icons;assets/icons" `
         --add-data "windows/panel.html;windows" `
         "windows/sky_panel_win.py"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha ao gerar sky-panel.exe (PyInstaller retornou codigo $LASTEXITCODE)."
+    }
 } finally {
     Pop-Location
 }

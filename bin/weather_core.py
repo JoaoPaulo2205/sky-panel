@@ -16,8 +16,11 @@ from typing import Any
 APP_DIR_NAME = "sky-panel"
 TTL_SEC = 600  # 10 min
 INMET_TTL_SEC = 900  # 15 min
+INMET_TIMEOUT_SEC = 12.0
 INMET_ALERTS_URL = "https://apiprevmet3.inmet.gov.br/avisos/ativos"
 _BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
+_LAST_WEATHER_STATUS: dict[str, Any] = {"state": "unknown", "error": ""}
+_LAST_INMET_STATUS: dict[str, Any] = {"state": "unknown", "error": "", "count": 0, "in_brazil": None}
 
 # WMO code -> (label_pt, nerd_day, nerd_night, svg_day, svg_night, css_class)
 WMO_MAP: dict[int, tuple[str, str, str, str, str, str]] = {
@@ -99,6 +102,47 @@ def get_cache_path() -> Path:
 
 def get_inmet_cache_path() -> Path:
     return get_cache_path().with_name("inmet-alerts.json")
+
+
+def get_inmet_log_path() -> Path:
+    return get_cache_path().with_name("inmet.log")
+
+
+def get_weather_log_path() -> Path:
+    return get_cache_path().with_name("weather.log")
+
+
+def _write_status_log(path: Path, msg: str, max_lines: int = 20) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{stamp}] {msg}"
+        lines: list[str] = []
+        if path.is_file():
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+        lines.append(line)
+        lines = lines[-max_lines:]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_status_log(path: Path) -> None:
+    try:
+        if path.is_file():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def get_last_status() -> dict[str, dict[str, Any]]:
+    return {
+        "weather": dict(_LAST_WEATHER_STATUS),
+        "inmet": dict(_LAST_INMET_STATUS),
+    }
 
 
 def decode_wmo(code: int, is_day: bool) -> tuple[str, str, str, str, str]:
@@ -389,23 +433,42 @@ def _save_inmet_cache(items: list[dict[str, Any]]) -> None:
 
 def fetch_inmet_alerts(lat: float, lon: float, force: bool = False) -> list[dict[str, Any]]:
     """Retorna até 3 avisos oficiais ativos (ou próximas 24h) do INMET para (lat, lon) no Brasil."""
-    if not _in_brazil_bbox(lat, lon):
+    in_br = _in_brazil_bbox(lat, lon)
+    if not in_br:
+        _LAST_INMET_STATUS.update({"state": "skipped", "error": "", "count": 0, "in_brazil": False})
+        _clear_status_log(get_inmet_log_path())
         return []
+
     items = None if force else _load_inmet_cache(ignore_ttl=False)
+    fetch_err = ""
+    from_cache = items is not None
     if items is None:
         try:
             req = urllib.request.Request(
                 INMET_ALERTS_URL,
                 headers={"User-Agent": "Mozilla/5.0 (compatible; sky-panel/1.1)"},
             )
-            with urllib.request.urlopen(req, timeout=6.0) as r:
+            with urllib.request.urlopen(req, timeout=INMET_TIMEOUT_SEC) as r:
                 raw = json.loads(r.read().decode("utf-8"))
             if isinstance(raw, dict):
                 items = _compact_inmet_items(raw)
                 _save_inmet_cache(items)
-        except Exception:
+                _clear_status_log(get_inmet_log_path())
+            else:
+                fetch_err = "Resposta inesperada da API INMET (JSON não é objeto)."
+                _write_status_log(get_inmet_log_path(), fetch_err)
+                items = _load_inmet_cache(ignore_ttl=True)
+        except Exception as exc:
+            fetch_err = f"{type(exc).__name__}: {exc}"
+            _write_status_log(get_inmet_log_path(), fetch_err)
             items = _load_inmet_cache(ignore_ttl=True)
     if not items:
+        if fetch_err:
+            _LAST_INMET_STATUS.update({"state": "error", "error": fetch_err, "count": 0, "in_brazil": True})
+        else:
+            _LAST_INMET_STATUS.update(
+                {"state": "cached" if from_cache else "ok", "error": "", "count": 0, "in_brazil": True}
+            )
         return []
 
     now_utc = dt.datetime.now(dt.timezone.utc)
@@ -442,17 +505,28 @@ def fetch_inmet_alerts(lat: float, lon: float, force: bool = False) -> list[dict
             continue
 
     matched.sort(key=lambda a: (a["severity_level"], not a["upcoming"], a["end"]), reverse=True)
-    return matched[:3]
+    result = matched[:3]
+    if fetch_err:
+        _LAST_INMET_STATUS.update({"state": "error", "error": fetch_err, "count": len(result), "in_brazil": True})
+    else:
+        _LAST_INMET_STATUS.update(
+            {"state": "cached" if from_cache else "ok", "error": "", "count": len(result), "in_brazil": True}
+        )
+    return result
 
 
 def fetch_weather(force: bool = False) -> dict[str, Any] | None:
     if not force:
         cached = load_cache(ignore_ttl=False)
         if cached:
+            _LAST_WEATHER_STATUS.update({"state": "cached", "error": ""})
             return cached
     try:
         coords = get_coords()
         if coords is None:
+            err_msg = "Não foi possível determinar as coordenadas."
+            _LAST_WEATHER_STATUS.update({"state": "error", "error": err_msg})
+            _write_status_log(get_weather_log_path(), err_msg)
             return load_cache(ignore_ttl=True)
         lat, lon, city = coords
         url = (
@@ -542,7 +616,12 @@ def fetch_weather(force: bool = False) -> dict[str, Any] | None:
 
         try:
             alerts = fetch_inmet_alerts(lat, lon, force=force)
-        except Exception:
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            _LAST_INMET_STATUS.update(
+                {"state": "error", "error": err_msg, "count": 0, "in_brazil": _in_brazil_bbox(lat, lon)}
+            )
+            _write_status_log(get_inmet_log_path(), err_msg)
             alerts = []
 
         data = {
@@ -575,6 +654,11 @@ def fetch_weather(force: bool = False) -> dict[str, Any] | None:
             "elevation_m": round(float(raw.get("elevation", 0))),
         }
         save_cache(data)
+        _clear_status_log(get_weather_log_path())
+        _LAST_WEATHER_STATUS.update({"state": "ok", "error": ""})
         return data
-    except Exception:
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        _LAST_WEATHER_STATUS.update({"state": "error", "error": err_msg})
+        _write_status_log(get_weather_log_path(), err_msg)
         return load_cache(ignore_ttl=True)

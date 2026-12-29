@@ -52,6 +52,99 @@ def get_startup_log_path() -> Path:
     return wcore.get_cache_path().parent / "startup.log"
 
 
+def get_verify_report_path() -> Path:
+    return wcore.get_cache_path().parent / "verify.json"
+
+
+def _shorten(text: str, limit: int = 120) -> str:
+    clean = " ".join(str(text or "").split())
+    return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+
+
+def build_health_report(data: dict[str, Any] | None, icons: dict[str, str]) -> dict[str, Any]:
+    st = wcore.get_last_status()
+    wst = st["weather"]
+    ist = st["inmet"]
+    has_alert_icon = "alert" in icons
+    weather_ok = wst.get("state") in ("ok", "cached") and isinstance(data, dict) and "alerts" in data
+    inmet_state = str(ist.get("state") or "unknown")
+    inmet_ok = inmet_state in ("ok", "cached", "skipped")
+    if isinstance(data, dict) and "alerts" in data and weather_ok:
+        alerts_count = len(data.get("alerts") or [])
+    else:
+        alerts_count = int(ist.get("count") or 0)
+    issues: list[str] = []
+    if not has_alert_icon:
+        issues.append("Ícone alert.svg ausente no bundle.")
+    if not weather_ok:
+        err = _shorten(wst.get("error") or "Cache de clima desatualizado ou indisponível.")
+        issues.append(f"Clima: {err}")
+    if inmet_state == "error":
+        err = _shorten(ist.get("error") or "Falha ao consultar API do INMET.")
+        issues.append(f"INMET: {err}")
+    elif inmet_state == "unknown" and weather_ok:
+        issues.append("INMET: verificação não executada.")
+    ok = has_alert_icon and weather_ok and inmet_ok
+    return {
+        "ok": ok,
+        "timestamp": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "icons_count": len(icons),
+        "has_alert_icon": has_alert_icon,
+        "config_dir": str(wcore.get_config_dir()),
+        "cache_path": str(wcore.get_cache_path()),
+        "inmet_cache_path": str(wcore.get_inmet_cache_path()),
+        "inmet_log_path": str(wcore.get_inmet_log_path()),
+        "weather_log_path": str(wcore.get_weather_log_path()),
+        "city": str(data.get("city", "")) if isinstance(data, dict) else "",
+        "temp": data.get("temp") if isinstance(data, dict) else None,
+        "updated_at": str(data.get("updated_at", "")) if isinstance(data, dict) else "",
+        "has_alerts_key": isinstance(data, dict) and "alerts" in data,
+        "alerts_count": alerts_count,
+        "weather_status": wst.get("state", "unknown"),
+        "weather_error": str(wst.get("error") or ""),
+        "inmet_status": inmet_state,
+        "inmet_error": str(ist.get("error") or ""),
+        "in_brazil": ist.get("in_brazil"),
+        "issues": issues,
+    }
+
+
+def format_health_overlay(report: dict[str, Any], header: str) -> tuple[str, str, str]:
+    """Retorna (status, title, message) para o overlay de atualização."""
+    city = report.get("city") or "Local"
+    temp = report.get("temp")
+    temp_txt = f"{temp}°C" if temp is not None else "--"
+    inmet_st = report.get("inmet_status")
+    alerts_n = int(report.get("alerts_count") or 0)
+    if report.get("ok"):
+        if inmet_st == "skipped":
+            inmet_txt = "INMET não aplicável fora do Brasil"
+        else:
+            lbl = "alerta INMET" if alerts_n == 1 else "alertas INMET"
+            inmet_txt = f"{alerts_n} {lbl}"
+        return "done", header, f"Cache verificado: {city} • {temp_txt} • {inmet_txt}."
+    detail = " | ".join(report.get("issues") or ["Falha na verificação pós-atualização."])
+    return "error", f"{header} (com aviso)", detail
+
+
+def run_verify(refresh: bool = True) -> dict[str, Any]:
+    icons = load_svgs()
+    data = wcore.fetch_weather(force=True) if refresh else wcore.load_cache(ignore_ttl=True)
+    # Se o Open-Meteo falhou mas temos coordenadas fixas no Brasil, testa o INMET mesmo assim
+    if wcore.get_last_status()["weather"].get("state") == "error":
+        coords = wcore.get_coords()
+        if coords is not None:
+            wcore.fetch_inmet_alerts(coords[0], coords[1], force=True)
+    report = build_health_report(data, icons)
+    try:
+        vp = get_verify_report_path()
+        vp.parent.mkdir(parents=True, exist_ok=True)
+        vp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return report
+
+
 def log_startup_error(msg: str, show_dialog: bool = False) -> None:
     try:
         lp = get_startup_log_path()
@@ -316,6 +409,8 @@ class SkyPanelController:
         self._stop_event = threading.Event()
         self.update_state: dict[str, Any] | None = None
         self._show_on_ready = not start_hidden
+        self._force_refresh_on_start = False
+        self._verify_header_on_start = ""
         self._consume_just_updated()
 
     def _consume_just_updated(self) -> None:
@@ -333,14 +428,29 @@ class SkyPanelController:
         old_v = str(info.get("from", "")).strip()
         new_v = str(info.get("to", "")).strip()
         detail = f" ({old_v} → {new_v})" if (old_v and new_v and old_v != new_v) else ""
-        self.update_state = {
-            "active": True,
-            "done": True,
-            "status": "done",
-            "pct": 100,
-            "title": "Atualização concluída",
-            "message": f"Sky Panel atualizado com sucesso{detail}!",
-        }
+        header = f"Atualização concluída{detail}"
+        verify = info.get("verify")
+        if isinstance(verify, dict):
+            st, title, msg = format_health_overlay(verify, header)
+            self.update_state = {
+                "active": True,
+                "done": True,
+                "status": st,
+                "pct": 100,
+                "title": title,
+                "message": msg,
+            }
+        else:
+            self.update_state = {
+                "active": True,
+                "done": False,
+                "status": "running",
+                "pct": 96,
+                "title": header,
+                "message": "Atualizando cache de clima e verificando alertas INMET...",
+            }
+            self._force_refresh_on_start = True
+            self._verify_header_on_start = header
         self._show_on_ready = True
 
     def _is_updating(self) -> bool:
@@ -687,11 +797,22 @@ class SkyPanelController:
                 if old_head and new_head and old_head == new_head:
                     self._set_update_state(
                         active=True,
+                        done=False,
+                        status="running",
+                        pct=75,
+                        title=f"Tudo atualizado ({new_head})",
+                        message="Atualizando cache e verificando alertas INMET...",
+                    )
+                    self.do_refresh(force=True)
+                    report = build_health_report(self.data, self.icons)
+                    st, title, msg = format_health_overlay(report, f"Tudo atualizado ({new_head})")
+                    self._set_update_state(
+                        active=True,
                         done=True,
-                        status="done",
+                        status=st,
                         pct=100,
-                        title="Tudo atualizado",
-                        message=f"Você já está na última versão ({new_head}).",
+                        title=title,
+                        message=msg,
                     )
                     return
 
@@ -837,9 +958,41 @@ class SkyPanelController:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _auto_loop(self) -> None:
+    def _needs_initial_refresh(self) -> bool:
+        if self._force_refresh_on_start or self.data is None:
+            return True
         if get_cache_age_sec() >= wcore.TTL_SEC:
+            return True
+        daily_cache = self.data.get("daily")
+        if not (isinstance(daily_cache, list) and daily_cache and daily_cache[0].get("status_short")):
+            return True
+        if "alerts" not in self.data:
+            return True
+        return False
+
+    def _auto_loop(self) -> None:
+        verify_header = self._verify_header_on_start
+        if self._needs_initial_refresh():
+            self._force_refresh_on_start = False
+            self._verify_header_on_start = ""
             self.do_refresh(force=True)
+            if verify_header and self._is_updating():
+                report = build_health_report(self.data, self.icons)
+                try:
+                    vp = get_verify_report_path()
+                    vp.parent.mkdir(parents=True, exist_ok=True)
+                    vp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except OSError:
+                    pass
+                st, title, msg = format_health_overlay(report, verify_header)
+                self._set_update_state(
+                    active=True,
+                    done=True,
+                    status=st,
+                    pct=100,
+                    title=title,
+                    message=msg,
+                )
         else:
             self._next_refresh_ts = time.time() + max(5.0, wcore.TTL_SEC - get_cache_age_sec())
             self.update_tray()
@@ -941,16 +1094,28 @@ class SkyPanelController:
 
 
 def main() -> int:
+    if "--verify" in sys.argv[1:]:
+        report = run_verify(refresh=True)
+        if sys.stdout is not None:
+            try:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            except Exception:
+                pass
+        return 0 if report.get("ok") else 2
     if "--print-status" in sys.argv[1:]:
         ctl = SkyPanelController(start_hidden=True)
         print(
             json.dumps(
                 {
                     "icons": len(ctl.icons),
+                    "has_alert_icon": "alert" in ctl.icons,
                     "theme": detect_windows_theme(),
                     "config_dir": str(wcore.get_config_dir()),
                     "cache_path": str(wcore.get_cache_path()),
+                    "inmet_cache_path": str(wcore.get_inmet_cache_path()),
                     "has_data": ctl.data is not None,
+                    "has_alerts_key": isinstance(ctl.data, dict) and "alerts" in ctl.data,
+                    "alerts_count": len(ctl.data.get("alerts") or []) if isinstance(ctl.data, dict) else 0,
                     "next_refresh": format_next_refresh(ctl._next_refresh_ts),
                     "update_script": str(resolve_update_script() or ""),
                 },
