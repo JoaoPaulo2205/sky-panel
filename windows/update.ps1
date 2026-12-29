@@ -55,6 +55,15 @@ function Finish {
     exit $Code
 }
 
+function Reset-PyInstallerEnv {
+    # Garante que um sky-panel.exe reiniciado por outro EXE (--onefile) extraia um _MEIPASS novo
+    $ToClear = @(Get-ChildItem Env: -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "_PYI_*" -or $_.Name -eq "_MEIPASS2" } | ForEach-Object { $_.Name })
+    foreach ($Name in $ToClear) {
+        Remove-Item "Env:$Name" -ErrorAction SilentlyContinue
+    }
+    $env:PYINSTALLER_RESET_ENVIRONMENT = "1"
+}
+
 function Find-RealPython {
     $PyCandidates = @()
     $PyCmd = Get-Command python -ErrorAction SilentlyContinue
@@ -96,6 +105,7 @@ function Invoke-Verify {
             Write-Host "[ERRO] Executavel nao encontrado: $InstalledExe" -ForegroundColor Red
             return @{ ok = $false; report = $null }
         }
+        Reset-PyInstallerEnv
         $VProc = Start-Process -FilePath $InstalledExe -ArgumentList "--verify" -WorkingDirectory $InstallDir -Wait -PassThru
         $ExitCode = $VProc.ExitCode
     } else {
@@ -168,6 +178,7 @@ if ($SwapOnly) {
             Write-Host "Erro: falha ao copiar $InstalledExe." -ForegroundColor Red
             Finish 1
         }
+        Reset-PyInstallerEnv
         $Proc = Start-Process -FilePath $InstalledExe -WorkingDirectory $InstallDir -PassThru
         Start-Sleep -Milliseconds 1200
         if ($Proc.HasExited) {
@@ -264,6 +275,7 @@ if ($null -ne $VerifyRes.report) {
 ($FlagObj | ConvertTo-Json -Depth 5) | Set-Content -Path $FlagPath -Encoding UTF8
 
 Write-Host "Iniciando Sky Panel..."
+Reset-PyInstallerEnv
 if ($LaunchArgs) {
     $Proc = Start-Process -FilePath $LaunchTarget -ArgumentList $LaunchArgs -WorkingDirectory $LaunchDir -PassThru
 } else {

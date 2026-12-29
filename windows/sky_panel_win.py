@@ -90,6 +90,7 @@ def build_health_report(data: dict[str, Any] | None, icons: dict[str, str]) -> d
         "timestamp": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "icons_count": len(icons),
         "has_alert_icon": has_alert_icon,
+        "base_dir": str(BASE_DIR),
         "config_dir": str(wcore.get_config_dir()),
         "cache_path": str(wcore.get_cache_path()),
         "inmet_cache_path": str(wcore.get_inmet_cache_path()),
@@ -169,9 +170,24 @@ def log_startup_error(msg: str, show_dialog: bool = False) -> None:
             pass
 
 
+def clean_pyinstaller_env() -> dict[str, str]:
+    """Remove variáveis internas do PyInstaller para subprocessos/reinícios abrirem um _MEIPASS novo."""
+    env = os.environ.copy()
+    for key in list(env):
+        if key.startswith("_PYI_") or key == "_MEIPASS2":
+            env.pop(key, None)
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        mei = os.path.normcase(os.path.normpath(str(sys._MEIPASS)))  # type: ignore[attr-defined]
+        parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and os.path.normcase(os.path.normpath(p)) != mei]
+        env["PATH"] = os.pathsep.join(parts)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def get_hidden_popen_kwargs(cwd: str | Path) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "cwd": str(cwd),
+        "env": clean_pyinstaller_env(),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
@@ -870,7 +886,13 @@ class SkyPanelController:
                         message="Instalando nova versão e reiniciando...",
                     )
                     time.sleep(0.25)
-                    swap_kwargs: dict[str, Any] = {"cwd": str(repo_dir), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+                    swap_kwargs: dict[str, Any] = {
+                        "cwd": str(repo_dir),
+                        "env": clean_pyinstaller_env(),
+                        "stdin": subprocess.DEVNULL,
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                    }
                     if sys.platform == "win32":
                         si = subprocess.STARTUPINFO()
                         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -934,6 +956,7 @@ class SkyPanelController:
                 time.sleep(0.35)
                 launch_kwargs: dict[str, Any] = {
                     "cwd": str(repo_dir),
+                    "env": clean_pyinstaller_env(),
                     "stdin": subprocess.DEVNULL,
                     "stdout": subprocess.DEVNULL,
                     "stderr": subprocess.DEVNULL,
