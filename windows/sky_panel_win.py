@@ -346,22 +346,41 @@ def make_tray_image(temp: int | None, css_class: str):
         "storm": (220, 68, 70, 255),
     }
     bg = bg_map.get(css_class, (71, 85, 105, 255))
-    draw.rounded_rectangle([2, 2, size - 2, size - 2], radius=16, fill=bg)
+    draw.rounded_rectangle([0, 0, size - 1, size - 1], radius=12, fill=bg)
 
-    label = f"{temp}°" if temp is not None else "--"
-    font = None
-    for candidate in ("segoeuib.ttf", "segoeui.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+    # Sem o símbolo "°" no badge 16x16/24x24 para maximizar a leitura da temperatura
+    label = f"{temp}" if temp is not None else "--"
+    chosen = None
+    for candidate in ("segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "DejaVuSans-Bold.ttf"):
         try:
-            font = ImageFont.truetype(candidate, 28)
+            ImageFont.truetype(candidate, 40)
+            chosen = candidate
             break
         except OSError:
             continue
-    if font is None:
-        font = ImageFont.load_default()
+
+    font = None
+    if chosen is not None:
+        max_w = size * 0.86
+        max_h = size * 0.72
+        font = ImageFont.truetype(chosen, 20)
+        for fs in range(56, 18, -2):
+            cand = ImageFont.truetype(chosen, fs)
+            bbox = draw.textbbox((0, 0), label, font=cand)
+            if (bbox[2] - bbox[0]) <= max_w and (bbox[3] - bbox[1]) <= max_h:
+                font = cand
+                break
+    else:
+        try:
+            font = ImageFont.load_default(size=44)
+        except TypeError:
+            font = ImageFont.load_default()
 
     bbox = draw.textbbox((0, 0), label, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    draw.text(((size - tw) / 2, (size - th) / 2 - 2), label, fill=(255, 255, 255, 255), font=font)
+    tx = (size - tw) / 2 - bbox[0]
+    ty = (size - th) / 2 - bbox[1]
+    draw.text((tx, ty), label, fill=(255, 255, 255, 255), font=font)
     return img
 
 
